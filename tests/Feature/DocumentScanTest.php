@@ -210,4 +210,185 @@ class DocumentScanTest extends TestCase
         $this->assertSame('completed', $scan->status);
         $this->assertStringContainsStringIgnoringCase('INVOICE', $scan->extracted_text);
     }
+
+    public function test_user_can_organize_with_folders_tags_and_favorites(): void
+    {
+        Storage::fake('public');
+        $user = User::factory()->create();
+
+        $original = $this->makeTextDocumentImage('receipt-orig.png', 'COFFEE SHOP', 'TOTAL 12.50');
+        $cropped = $this->makeTextDocumentImage('receipt-crop.png', 'COFFEE SHOP', 'TOTAL 12.50');
+
+        // JSON response for batch upload flow
+        $jsonRes = $this->actingAs($user)
+            ->postJson(route('documents.store'), [
+                'original_image' => $original,
+                'cropped_image' => $cropped,
+                'folder' => 'Receipts',
+                'tags' => 'coffee,tax-2027',
+                'ocr_language' => 'eng',
+            ]);
+
+        $jsonRes->assertCreated();
+        $jsonRes->assertJsonPath('scan.folder', 'Receipts');
+        $jsonRes->assertJsonPath('scan.tags', ['coffee', 'tax-2027']);
+
+        $scan = DocumentScan::firstOrFail();
+
+        // Toggle favorite
+        $this->actingAs($user)
+            ->post(route('documents.favorite', $scan))
+            ->assertRedirect();
+
+        $scan->refresh();
+        $this->assertTrue($scan->is_favorite);
+
+        // Update folder & tags
+        $this->actingAs($user)
+            ->patch(route('documents.update', $scan), [
+                'title' => 'Coffee Receipt',
+                'folder' => 'Invoices',
+                'tags' => ['reimburse', 'q1'],
+                'extracted_text' => 'COFFEE SHOP TOTAL $12.50',
+            ])
+            ->assertRedirect(route('dashboard'));
+
+        $scan->refresh();
+        $this->assertSame('Invoices', $scan->folder);
+        $this->assertSame(['reimburse', 'q1'], $scan->tags);
+
+        // Filter dashboard by folder, favorite, and tag
+        $this->actingAs($user)
+            ->get(route('dashboard', ['folder' => 'Invoices', 'favorite' => '1', 'tag' => 'reimburse']))
+            ->assertOk();
+    }
+
+    public function test_user_can_manage_multipage_document_and_export_single_and_combined_pdf(): void
+    {
+        Storage::fake('public');
+        $user = User::factory()->create();
+
+        // Create document 1 (page 1)
+        $this->actingAs($user)->post(route('documents.store'), [
+            'original_image' => $this->makeTextDocumentImage('p1-orig.png', 'PAGE ONE', 'CONTRACT'),
+            'cropped_image' => $this->makeTextDocumentImage('p1-crop.png', 'PAGE ONE', 'CONTRACT'),
+            'ocr_language' => 'eng',
+        ])->assertRedirect(route('dashboard'));
+
+        $scan = DocumentScan::with('pages')->firstOrFail();
+        $this->assertSame(1, $scan->pages->count());
+
+        // Add page 2
+        $this->actingAs($user)->post(route('documents.pages.store', $scan), [
+            'original_image' => $this->makeTextDocumentImage('p2-orig.png', 'PAGE TWO', 'SIGNATURE'),
+            'cropped_image' => $this->makeTextDocumentImage('p2-crop.png', 'PAGE TWO', 'SIGNATURE'),
+            'ocr_language' => 'eng',
+        ])->assertRedirect(route('dashboard'));
+
+        $scan->refresh()->load('pages');
+        $this->assertSame(2, $scan->pages->count());
+        $this->assertStringContainsString('--- Page 1 ---', $scan->extracted_text);
+        $this->assertStringContainsString('--- Page 2 ---', $scan->extracted_text);
+
+        // Reorder pages: move page 2 before page 1
+        $page1 = $scan->pages[0];
+        $page2 = $scan->pages[1];
+
+        $this->actingAs($user)->patch(route('documents.pages.reorder', $scan), [
+            'page_ids' => [$page2->id, $page1->id],
+        ])->assertRedirect(route('dashboard'));
+
+        $scan->refresh()->load('pages');
+        $this->assertSame($page2->id, $scan->pages[0]->id);
+        $this->assertSame(1, $scan->pages[0]->page_number);
+        $this->assertSame($page1->id, $scan->pages[1]->id);
+        $this->assertSame(2, $scan->pages[1]->page_number);
+
+        // Single multi-page PDF export
+        $pdfResponse = $this->actingAs($user)->get(route('documents.pdf', $scan));
+        $pdfResponse->assertOk();
+        $pdfResponse->assertHeader('Content-Type', 'application/pdf');
+        $pdfBytes = $pdfResponse->getContent();
+        $this->assertStringStartsWith('%PDF-1.4', $pdfBytes);
+        $this->assertStringContainsString('/Count 2', $pdfBytes);
+        $this->assertStringContainsString('%%EOF', $pdfBytes);
+
+        // Create second scan and test combined PDF export (2 + 1 = 3 pages)
+        $this->actingAs($user)->post(route('documents.store'), [
+            'original_image' => $this->makeTextDocumentImage('doc2-orig.png', 'APPENDIX', 'NOTES'),
+            'cropped_image' => $this->makeTextDocumentImage('doc2-crop.png', 'APPENDIX', 'NOTES'),
+            'ocr_language' => 'eng',
+        ])->assertRedirect(route('dashboard'));
+
+        $scan2 = DocumentScan::whereKeyNot($scan->id)->firstOrFail();
+
+        $combinedPdfResponse = $this->actingAs($user)->post(route('documents.export-pdf'), [
+            'scan_ids' => [$scan->id, $scan2->id],
+            'title' => 'Merged Pack',
+        ]);
+        $combinedPdfResponse->assertOk();
+        $combinedPdfResponse->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringContainsString('/Count 3', $combinedPdfResponse->getContent());
+
+        // Delete page 2 leaves 1 page cleanly
+        $this->actingAs($user)
+            ->delete(route('documents.pages.destroy', [$scan, $page1]))
+            ->assertRedirect(route('dashboard'));
+
+        $scan->refresh()->load('pages');
+        $this->assertSame(1, $scan->pages->count());
+    }
+
+    public function test_user_can_create_view_download_and_revoke_temporary_share_links(): void
+    {
+        Storage::fake('public');
+        $owner = User::factory()->create();
+        $stranger = User::factory()->create();
+
+        $this->actingAs($owner)->post(route('documents.store'), [
+            'original_image' => $this->makeTextDocumentImage('share-orig.png', 'SHARED DOC', '012 345 678'),
+            'cropped_image' => $this->makeTextDocumentImage('share-crop.png', 'SHARED DOC', '012 345 678'),
+            'ocr_language' => 'eng',
+        ])->assertRedirect(route('dashboard'));
+
+        $scan = DocumentScan::firstOrFail();
+
+        // Stranger cannot create share link or download PDF
+        $this->actingAs($stranger)->post(route('documents.share.create', $scan), ['expires_in' => '24h'])->assertForbidden();
+        $this->actingAs($stranger)->get(route('documents.pdf', $scan))->assertForbidden();
+
+        // Owner creates 24h share link
+        $this->actingAs($owner)
+            ->post(route('documents.share.create', $scan), ['expires_in' => '24h'])
+            ->assertRedirect(route('dashboard'));
+
+        $scan->refresh();
+        $this->assertNotNull($scan->share_token);
+        $this->assertTrue($scan->hasActiveShare());
+        $token = $scan->share_token;
+
+        // Public guest can view share page, download PDF, and download TXT
+        $this->get(route('shared.show', $token))->assertOk();
+        $this->get(route('shared.pdf', $token))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->get(route('shared.txt', $token))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'text/plain; charset=UTF-8');
+
+        // Expired share link blocks PDF/TXT downloads
+        $scan->update(['share_expires_at' => now()->subMinute()]);
+        $this->assertFalse($scan->fresh()->hasActiveShare());
+        $this->get(route('shared.pdf', $token))->assertNotFound();
+        $this->get(route('shared.txt', $token))->assertNotFound();
+
+        // Revoke clears token
+        $this->actingAs($owner)
+            ->delete(route('documents.share.revoke', $scan))
+            ->assertRedirect(route('dashboard'));
+
+        $scan->refresh();
+        $this->assertNull($scan->share_token);
+        $this->get(route('shared.pdf', $token))->assertNotFound();
+    }
 }

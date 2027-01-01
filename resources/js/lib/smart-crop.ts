@@ -9,6 +9,58 @@ export type QuadCorners = [NormalizedPoint, NormalizedPoint, NormalizedPoint, No
 
 export type EnhancementMode = 'enhance' | 'original' | 'bw';
 
+export type ImageOutputPreset = 'balanced' | 'compact' | 'lossless';
+
+export interface ImageOutputPresetConfig {
+    value: ImageOutputPreset;
+    label: string;
+    hint: string;
+    mimeType: 'image/jpeg' | 'image/png';
+    extension: 'jpg' | 'png';
+    quality: number;
+    maxOutputDim: number;
+}
+
+export const IMAGE_OUTPUT_PRESETS: Record<ImageOutputPreset, ImageOutputPresetConfig> = {
+    balanced: {
+        value: 'balanced',
+        label: 'Balanced JPG',
+        hint: 'Sharp text · small size',
+        mimeType: 'image/jpeg',
+        extension: 'jpg',
+        quality: 0.85,
+        maxOutputDim: 2000,
+    },
+    compact: {
+        value: 'compact',
+        label: 'Compact JPG',
+        hint: 'Smallest file · fast upload',
+        mimeType: 'image/jpeg',
+        extension: 'jpg',
+        quality: 0.68,
+        maxOutputDim: 1600,
+    },
+    lossless: {
+        value: 'lossless',
+        label: 'Lossless PNG',
+        hint: 'Full pixel quality · larger',
+        mimeType: 'image/png',
+        extension: 'png',
+        quality: 0.95,
+        maxOutputDim: 2000,
+    },
+};
+
+export function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    if (bytes < 1024 * 1024) {
+        const kb = bytes / 1024;
+        return `${kb >= 100 ? Math.round(kb) : Number(kb.toFixed(1))} KB`;
+    }
+    return `${Number((bytes / (1024 * 1024)).toFixed(2))} MB`;
+}
+
 export interface SmartCropDetection {
     corners: QuadCorners;
     detected: boolean;
@@ -20,6 +72,9 @@ export interface SmartCropDetection {
 export interface SmartCropResult {
     blob: Blob;
     dataUrl: string;
+    mimeType: 'image/jpeg' | 'image/png';
+    extension: 'jpg' | 'png';
+    byteSize: number;
     width: number;
     height: number;
     corners: QuadCorners;
@@ -298,7 +353,9 @@ export async function warpAndEnhanceDocument(
     corners: QuadCorners,
     mode: EnhancementMode = 'enhance',
     rotationDegrees: 0 | 90 | 180 | 270 = 0,
+    outputPreset: ImageOutputPreset = 'balanced',
 ): Promise<SmartCropResult> {
+    const presetConfig = IMAGE_OUTPUT_PRESETS[outputPreset] ?? IMAGE_OUTPUT_PRESETS.balanced;
     const srcW = img.naturalWidth;
     const srcH = img.naturalHeight;
 
@@ -333,7 +390,7 @@ export async function warpAndEnhanceDocument(
     let dstW = Math.max(240, Math.round(Math.max(widthTop, widthBottom)));
     let dstH = Math.max(240, Math.round(Math.max(heightLeft, heightRight)));
 
-    const maxOut = 2000;
+    const maxOut = presetConfig.maxOutputDim;
     if (Math.max(dstW, dstH) > maxOut) {
         const s = maxOut / Math.max(dstW, dstH);
         dstW = Math.round(dstW * s);
@@ -454,16 +511,19 @@ export async function warpAndEnhanceDocument(
                     reject(new Error('Failed to encode cropped document image.'));
                 }
             },
-            'image/png',
-            0.95,
+            presetConfig.mimeType,
+            presetConfig.quality,
         );
     });
 
-    const dataUrl = outCanvas.toDataURL('image/png');
+    const dataUrl = outCanvas.toDataURL(presetConfig.mimeType, presetConfig.quality);
 
     return {
         blob,
         dataUrl,
+        mimeType: presetConfig.mimeType,
+        extension: presetConfig.extension,
+        byteSize: blob.size,
         width: outW,
         height: outH,
         corners,
@@ -479,10 +539,11 @@ export async function warpAndEnhanceDocument(
 export async function autoSmartCrop(
     source: File | Blob | string,
     mode: EnhancementMode = 'enhance',
+    outputPreset: ImageOutputPreset = 'balanced',
 ): Promise<SmartCropResult> {
     const img = await loadImageElement(source);
     const detection = detectDocumentCorners(img);
-    const warped = await warpAndEnhanceDocument(img, detection.corners, mode);
+    const warped = await warpAndEnhanceDocument(img, detection.corners, mode, 0, outputPreset);
     return {
         ...warped,
         detected: detection.detected,

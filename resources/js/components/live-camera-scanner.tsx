@@ -4,9 +4,11 @@ import {
     DEFAULT_INSET_CORNERS,
     detectDocumentCorners,
     detectDocumentCornersFromVideo,
+    formatBytes,
     loadImageElement,
     smoothQuadCorners,
     type EnhancementMode,
+    type ImageOutputPreset,
     type QuadCorners,
     warpAndEnhanceDocument,
 } from '@/lib/smart-crop';
@@ -29,6 +31,8 @@ export interface CapturedDocumentPayload {
     originalFile: File;
     croppedBlob: Blob;
     croppedDataUrl: string;
+    mimeType: 'image/jpeg' | 'image/png';
+    extension: 'jpg' | 'png';
     corners: QuadCorners;
     enhancementMode: EnhancementMode;
     detected: boolean;
@@ -37,6 +41,8 @@ export interface CapturedDocumentPayload {
 interface LiveCameraScannerProps {
     open: boolean;
     enhancement: EnhancementMode;
+    outputPreset?: ImageOutputPreset;
+    confirmLabel?: string;
     onClose: () => void;
     onConfirmCapture: (payload: CapturedDocumentPayload) => void;
     onFallbackNativeCamera: () => void;
@@ -65,6 +71,8 @@ const CAMERA_FILTERS: Array<{ value: EnhancementMode; label: string; videoFilter
 export function LiveCameraScanner({
     open,
     enhancement,
+    outputPreset = 'balanced',
+    confirmLabel,
     onClose,
     onConfirmCapture,
     onFallbackNativeCamera,
@@ -142,7 +150,7 @@ export function LiveCameraScanner({
             setUpdatingPreview(true);
             try {
                 const img = await loadImageElement(originalDataUrl);
-                const warped = await warpAndEnhanceDocument(img, corners, filter, rotation);
+                const warped = await warpAndEnhanceDocument(img, corners, filter, rotation, outputPreset);
                 setReview((prev) =>
                     prev
                         ? {
@@ -158,7 +166,7 @@ export function LiveCameraScanner({
                 setUpdatingPreview(false);
             }
         },
-        [],
+        [outputPreset],
     );
 
     const captureCurrentFrame = useCallback(async () => {
@@ -224,7 +232,7 @@ export function LiveCameraScanner({
                     ? highResDetection.corners
                     : (smoothedCornersRef.current ?? highResDetection.corners ?? DEFAULT_INSET_CORNERS);
 
-            const warped = await warpAndEnhanceDocument(img, chosenCorners, activeFilter, 0);
+            const warped = await warpAndEnhanceDocument(img, chosenCorners, activeFilter, 0, outputPreset);
 
             setReviewTab('crop');
             setReview({
@@ -241,7 +249,7 @@ export function LiveCameraScanner({
         } finally {
             captureLockRef.current = false;
         }
-    }, [activeFilter, stopStream]);
+    }, [activeFilter, outputPreset, stopStream]);
 
     const startCamera = useCallback(
         async (mode: 'environment' | 'user') => {
@@ -450,11 +458,19 @@ export function LiveCameraScanner({
         setUpdatingPreview(true);
         try {
             const img = await loadImageElement(review.originalDataUrl);
-            const warped = await warpAndEnhanceDocument(img, review.corners, activeFilter, review.rotation);
+            const warped = await warpAndEnhanceDocument(
+                img,
+                review.corners,
+                activeFilter,
+                review.rotation,
+                outputPreset,
+            );
             onConfirmCapture({
                 originalFile: review.originalFile,
                 croppedBlob: warped.blob,
                 croppedDataUrl: warped.dataUrl,
+                mimeType: warped.mimeType,
+                extension: warped.extension,
                 corners: review.corners,
                 enhancementMode: activeFilter,
                 detected: review.detected,
@@ -628,7 +644,7 @@ export function LiveCameraScanner({
                                 >
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="truncate text-xs font-medium text-white/85">
-                                            Cropped Result ({activeFilterConfig.label})
+                                            Cropped Result ({activeFilterConfig.label} · {formatBytes(review.croppedBlob.size)})
                                         </span>
                                         <div className="flex items-center gap-2">
                                             {updatingPreview && (
@@ -712,7 +728,7 @@ export function LiveCameraScanner({
                                     ) : (
                                         <Check className="size-4 shrink-0" aria-hidden="true" />
                                     )}
-                                    <span className="truncate">Use Crop &amp; Run OCR</span>
+                                    <span className="truncate">{confirmLabel ?? 'Use Crop & Run OCR'}</span>
                                 </Button>
                             </div>
                         </div>

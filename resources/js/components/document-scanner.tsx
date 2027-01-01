@@ -1,26 +1,49 @@
 import { type CapturedDocumentPayload, LiveCameraScanner } from '@/components/live-camera-scanner';
 import { SmartCropOverlay } from '@/components/smart-crop-overlay';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
     autoSmartCrop,
     createSampleDocumentFile,
     detectDocumentCorners,
+    formatBytes,
+    IMAGE_OUTPUT_PRESETS,
     loadImageElement,
     type EnhancementMode,
+    type ImageOutputPreset,
     type QuadCorners,
     warpAndEnhanceDocument,
 } from '@/lib/smart-crop';
-import { type OcrStatus } from '@/types';
+import { type FolderSummary, type OcrStatus } from '@/types';
 import { router } from '@inertiajs/react';
-import { Camera, Check, FileText, Languages, Loader2, ScanLine, Sparkles, Upload, X } from 'lucide-react';
+import {
+    Camera,
+    Check,
+    CheckCircle2,
+    FileStack,
+    FileText,
+    Folder,
+    Gauge,
+    Languages,
+    Layers,
+    Loader2,
+    ScanLine,
+    Sparkles,
+    Upload,
+    X,
+    XCircle,
+} from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 
 interface DocumentScannerProps {
     ocrStatus: OcrStatus;
-    onScanComplete?: () => void;
+    folders: FolderSummary[];
+    outputPreset: ImageOutputPreset;
+    onOutputPresetChange: (preset: ImageOutputPreset) => void;
+    onScanComplete?: (newScanId?: number) => void;
 }
 
-type PipelineStage = 'idle' | 'cropping' | 'reviewing' | 'uploading';
+type PipelineStage = 'idle' | 'cropping' | 'reviewing' | 'uploading' | 'batch_ready' | 'batch_running';
 
 interface PendingUploadReview {
     originalFile: File;
@@ -28,7 +51,17 @@ interface PendingUploadReview {
     corners: QuadCorners;
     croppedDataUrl: string;
     croppedBlob: Blob;
+    mimeType: 'image/jpeg' | 'image/png';
+    extension: 'jpg' | 'png';
     detected: boolean;
+}
+
+interface BatchItem {
+    id: string;
+    file: File;
+    status: 'queued' | 'cropping' | 'uploading' | 'done' | 'error';
+    sizeLabel?: string;
+    error?: string;
 }
 
 const ENHANCEMENT_OPTIONS: Array<{ value: EnhancementMode; label: string; hint: string }> = [
@@ -37,15 +70,35 @@ const ENHANCEMENT_OPTIONS: Array<{ value: EnhancementMode; label: string; hint: 
     { value: 'bw', label: 'B&W', hint: 'Best for faded receipts' },
 ];
 
-export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerProps) {
+const OUTPUT_PRESET_LIST = Object.values(IMAGE_OUTPUT_PRESETS);
+
+function readCsrfToken(): string {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+    if (meta) return meta;
+    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : '';
+}
+
+export function DocumentScanner({
+    ocrStatus,
+    folders,
+    outputPreset,
+    onOutputPresetChange,
+    onScanComplete,
+}: DocumentScannerProps) {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const cameraInputRef = useRef<HTMLInputElement>(null);
+    const batchCancelRef = useRef<boolean>(false);
+
     const fileInputId = useId();
     const cameraInputId = useId();
     const reviewToggleId = useId();
+    const folderSelectId = useId();
+    const batchTitleId = useId();
 
     const [enhancement, setEnhancement] = useState<EnhancementMode>('enhance');
     const [language, setLanguage] = useState<string>(ocrStatus.defaultLanguage || 'eng');
+    const [selectedFolder, setSelectedFolder] = useState<string>('');
     const [reviewUploads, setReviewUploads] = useState<boolean>(true);
     const [liveCameraOpen, setLiveCameraOpen] = useState<boolean>(false);
     const [stage, setStage] = useState<PipelineStage>('idle');
@@ -56,6 +109,11 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
     const [pendingReview, setPendingReview] = useState<PendingUploadReview | null>(null);
     const [refreshingReview, setRefreshingReview] = useState(false);
 
+    // Batch upload state
+    const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
+    const [combineBatchAsMultiPage, setCombineBatchAsMultiPage] = useState<boolean>(false);
+    const [batchTitle, setBatchTitle] = useState<string>('');
+
     const submitToOcrBackend = (
         originalFile: File,
         croppedBlob: Blob,
@@ -63,23 +121,30 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
         corners: QuadCorners,
         detected: boolean,
         modeOverride?: EnhancementMode,
+        extension: 'jpg' | 'png' = IMAGE_OUTPUT_PRESETS[outputPreset].extension,
+        mimeType: 'image/jpeg' | 'image/png' = IMAGE_OUTPUT_PRESETS[outputPreset].mimeType,
     ) => {
         const appliedMode = modeOverride ?? enhancement;
         setError(null);
         setPendingReview(null);
         setPreviewCroppedUrl(croppedDataUrl);
         setDetectedNotice(
-            detected ? 'Document cropped & straightened. Extracting text with OCR…' : 'Running OCR on document…',
+            detected
+                ? `Document cropped (${formatBytes(croppedBlob.size)}). Extracting text with OCR…`
+                : `Running OCR on document (${formatBytes(croppedBlob.size)})…`,
         );
         setStage('uploading');
 
-        const croppedFile = new File([croppedBlob], 'cropped-document.png', { type: 'image/png' });
+        const croppedFile = new File([croppedBlob], `cropped-document.${extension}`, { type: mimeType });
         const formData = new FormData();
         formData.append('original_image', originalFile);
         formData.append('cropped_image', croppedFile);
         formData.append('crop_corners', JSON.stringify(corners));
         formData.append('enhancement_mode', appliedMode);
         formData.append('ocr_language', language);
+        if (selectedFolder) {
+            formData.append('folder', selectedFolder);
+        }
 
         router.post(route('documents.store'), formData, {
             forceFormData: true,
@@ -118,7 +183,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                 });
                 const img = await loadImageElement(originalDataUrl);
                 const det = detectDocumentCorners(img, 420);
-                const warped = await warpAndEnhanceDocument(img, det.corners, enhancement);
+                const warped = await warpAndEnhanceDocument(img, det.corners, enhancement, 0, outputPreset);
 
                 setPendingReview({
                     originalFile: file,
@@ -126,19 +191,24 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                     corners: det.corners,
                     croppedDataUrl: warped.dataUrl,
                     croppedBlob: warped.blob,
+                    mimeType: warped.mimeType,
+                    extension: warped.extension,
                     detected: det.detected,
                 });
                 setStage('reviewing');
                 return;
             }
 
-            const cropResult = await autoSmartCrop(file, enhancement);
+            const cropResult = await autoSmartCrop(file, enhancement, outputPreset);
             submitToOcrBackend(
                 file,
                 cropResult.blob,
                 cropResult.dataUrl,
                 cropResult.corners,
                 cropResult.detected,
+                enhancement,
+                cropResult.extension,
+                cropResult.mimeType,
             );
         } catch (err) {
             setStage('idle');
@@ -147,6 +217,133 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
             if (fileInputRef.current) fileInputRef.current.value = '';
             if (cameraInputRef.current) cameraInputRef.current.value = '';
         }
+    };
+
+    const queueFiles = (files: FileList | File[], forceReview = false) => {
+        const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+        if (imageFiles.length === 0) {
+            setError('Please select valid image files (JPG, PNG, or WebP).');
+            return;
+        }
+
+        if (imageFiles.length === 1) {
+            void processImageFile(imageFiles[0], forceReview);
+            return;
+        }
+
+        setError(null);
+        setPendingReview(null);
+        setBatchItems(
+            imageFiles.map((file, idx) => ({
+                id: `${Date.now()}-${idx}-${file.name}`,
+                file,
+                status: 'queued',
+            })),
+        );
+        setBatchTitle('');
+        setStage('batch_ready');
+
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        if (cameraInputRef.current) cameraInputRef.current.value = '';
+    };
+
+    const handleStartBatch = async () => {
+        if (batchItems.length === 0) return;
+
+        batchCancelRef.current = false;
+        setError(null);
+        setStage('batch_running');
+
+        const csrfToken = readCsrfToken();
+        let combinedScanId: number | null = null;
+        let lastCreatedId: number | undefined;
+
+        for (let idx = 0; idx < batchItems.length; idx++) {
+            if (batchCancelRef.current) break;
+
+            const item = batchItems[idx];
+            setBatchItems((prev) =>
+                prev.map((it) => (it.id === item.id ? { ...it, status: 'cropping', error: undefined } : it)),
+            );
+
+            try {
+                const cropped = await autoSmartCrop(item.file, enhancement, outputPreset);
+                const sizeLabel = formatBytes(cropped.blob.size);
+
+                setBatchItems((prev) =>
+                    prev.map((it) => (it.id === item.id ? { ...it, status: 'uploading', sizeLabel } : it)),
+                );
+
+                const croppedFile = new File([cropped.blob], `cropped-page-${idx + 1}.${cropped.extension}`, {
+                    type: cropped.mimeType,
+                });
+
+                const formData = new FormData();
+                formData.append('original_image', item.file);
+                formData.append('cropped_image', croppedFile);
+                formData.append('crop_corners', JSON.stringify(cropped.corners));
+                formData.append('enhancement_mode', enhancement);
+                formData.append('ocr_language', language);
+
+                let endpoint = route('documents.store');
+                if (combineBatchAsMultiPage && combinedScanId !== null) {
+                    endpoint = route('documents.pages.store', combinedScanId);
+                } else {
+                    if (selectedFolder) {
+                        formData.append('folder', selectedFolder);
+                    }
+                    if (combineBatchAsMultiPage && batchTitle.trim()) {
+                        formData.append('title', batchTitle.trim());
+                    }
+                }
+
+                const res = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: {
+                        Accept: 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': csrfToken,
+                    },
+                    credentials: 'same-origin',
+                    body: formData,
+                });
+
+                if (!res.ok) {
+                    const errBody = await res.json().catch(() => ({}));
+                    const message =
+                        typeof errBody?.message === 'string' ? errBody.message : `Upload failed (${res.status})`;
+                    throw new Error(message);
+                }
+
+                const data = (await res.json()) as { scan?: { id?: number } };
+                if (data.scan?.id) {
+                    lastCreatedId = data.scan.id;
+                    if (combineBatchAsMultiPage && combinedScanId === null) {
+                        combinedScanId = data.scan.id;
+                    }
+                }
+
+                setBatchItems((prev) =>
+                    prev.map((it) => (it.id === item.id ? { ...it, status: 'done', sizeLabel } : it)),
+                );
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : 'Failed';
+                setBatchItems((prev) =>
+                    prev.map((it) => (it.id === item.id ? { ...it, status: 'error', error: msg } : it)),
+                );
+            }
+        }
+
+        setStage('idle');
+        setBatchItems([]);
+        setBatchTitle('');
+
+        router.reload({
+            only: ['scans', 'stats', 'folders', 'favoritesCount'],
+            onSuccess: () => {
+                onScanComplete?.(combinedScanId ?? lastCreatedId);
+            },
+        });
     };
 
     const handleLiveCaptureConfirm = (payload: CapturedDocumentPayload) => {
@@ -158,17 +355,24 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
             payload.corners,
             payload.detected,
             payload.enhancementMode,
+            payload.extension,
+            payload.mimeType,
         );
     };
 
-    const handleRefreshPendingReview = async (cornersOverride?: QuadCorners, modeOverride?: EnhancementMode) => {
+    const handleRefreshPendingReview = async (
+        cornersOverride?: QuadCorners,
+        modeOverride?: EnhancementMode,
+        presetOverride?: ImageOutputPreset,
+    ) => {
         if (!pendingReview) return;
         const targetCorners = cornersOverride ?? pendingReview.corners;
         const targetMode = modeOverride ?? enhancement;
+        const targetPreset = presetOverride ?? outputPreset;
         setRefreshingReview(true);
         try {
             const img = await loadImageElement(pendingReview.originalDataUrl);
-            const warped = await warpAndEnhanceDocument(img, targetCorners, targetMode);
+            const warped = await warpAndEnhanceDocument(img, targetCorners, targetMode, 0, targetPreset);
             setPendingReview((prev) =>
                 prev
                     ? {
@@ -176,6 +380,8 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                           corners: targetCorners,
                           croppedDataUrl: warped.dataUrl,
                           croppedBlob: warped.blob,
+                          mimeType: warped.mimeType,
+                          extension: warped.extension,
                       }
                     : null,
             );
@@ -189,13 +395,16 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
         setRefreshingReview(true);
         try {
             const img = await loadImageElement(pendingReview.originalDataUrl);
-            const warped = await warpAndEnhanceDocument(img, pendingReview.corners, enhancement);
+            const warped = await warpAndEnhanceDocument(img, pendingReview.corners, enhancement, 0, outputPreset);
             submitToOcrBackend(
                 pendingReview.originalFile,
                 warped.blob,
                 warped.dataUrl,
                 pendingReview.corners,
                 pendingReview.detected,
+                enhancement,
+                warped.extension,
+                warped.mimeType,
             );
         } catch {
             setStage('idle');
@@ -206,18 +415,16 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
     };
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, forceReview = false) => {
-        const file = e.target.files?.[0];
-        if (file) {
-            void processImageFile(file, forceReview);
+        if (e.target.files && e.target.files.length > 0) {
+            queueFiles(e.target.files, forceReview);
         }
     };
 
     const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
         e.preventDefault();
         setIsDragging(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) {
-            void processImageFile(file);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            queueFiles(e.dataTransfer.files, false);
         }
     };
 
@@ -230,7 +437,8 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
         }
     };
 
-    const busy = stage === 'cropping' || stage === 'uploading';
+    const busy = stage === 'cropping' || stage === 'uploading' || stage === 'batch_running';
+    const completedBatchCount = batchItems.filter((i) => i.status === 'done' || i.status === 'error').length;
 
     return (
         <section
@@ -243,8 +451,30 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                         Live Smart Crop &amp; OCR
                     </h2>
                     <p className="text-muted-foreground mt-0.5 text-sm">
-                        Open the live camera to see real-time green document edges while capturing, or upload any Khmer / English photo.
+                        Open the live camera for real-time edge detection, or upload one or multiple Khmer / English photos.
                     </p>
+                </div>
+
+                {/* Optional default folder selector */}
+                <div className="flex items-center gap-2">
+                    <Folder className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
+                    <label htmlFor={folderSelectId} className="sr-only">
+                        Save to folder
+                    </label>
+                    <select
+                        id={folderSelectId}
+                        value={selectedFolder}
+                        onChange={(e) => setSelectedFolder(e.target.value)}
+                        disabled={busy}
+                        className="border-input bg-background text-foreground rounded-md border px-2.5 py-1.5 text-xs"
+                    >
+                        <option value="">No folder</option>
+                        {folders.map((f) => (
+                            <option key={f.name} value={f.name}>
+                                {f.name}
+                            </option>
+                        ))}
+                    </select>
                 </div>
             </div>
 
@@ -309,12 +539,13 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                 )}
             </fieldset>
 
-            {/* Hidden inputs for gallery upload and native camera fallback */}
+            {/* Hidden inputs for gallery upload (single or batch multiple) and native camera fallback */}
             <input
                 ref={fileInputRef}
                 id={fileInputId}
                 type="file"
                 accept="image/*"
+                multiple
                 onChange={(e) => handleFileChange(e, false)}
                 className="sr-only"
                 disabled={busy}
@@ -330,12 +561,215 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                 disabled={busy}
             />
 
-            {/* Pre-OCR Interactive Review State */}
-            {stage === 'reviewing' && pendingReview ? (
+            {/* Batch Upload Queue Stage */}
+            {(stage === 'batch_ready' || stage === 'batch_running') && batchItems.length > 0 ? (
+                <div className="bg-muted/30 border-border mt-4 min-w-0 space-y-3.5 rounded-xl border p-3.5 sm:p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <FileStack className="text-primary size-4 shrink-0" aria-hidden="true" />
+                            <h3 className="truncate text-sm font-semibold">
+                                Batch Upload ({batchItems.length} images)
+                            </h3>
+                        </div>
+                        {stage === 'batch_ready' ? (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                    setBatchItems([]);
+                                    setStage('idle');
+                                }}
+                            >
+                                <X className="mr-1 size-3.5" aria-hidden="true" />
+                                Cancel
+                            </Button>
+                        ) : (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    batchCancelRef.current = true;
+                                }}
+                            >
+                                Stop Remaining
+                            </Button>
+                        )}
+                    </div>
+
+                    {stage === 'batch_ready' && (
+                        <div className="bg-background border-border space-y-3 rounded-lg border p-3">
+                            <div className="grid gap-2 sm:grid-cols-2">
+                                <label
+                                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                                        !combineBatchAsMultiPage
+                                            ? 'border-primary bg-accent/60'
+                                            : 'border-border hover:bg-muted/40'
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="batch_mode"
+                                        checked={!combineBatchAsMultiPage}
+                                        onChange={() => setCombineBatchAsMultiPage(false)}
+                                        className="mt-0.5 size-4 shrink-0"
+                                    />
+                                    <span>
+                                        <span className="block font-medium">Save as separate documents</span>
+                                        <span className="text-muted-foreground block">
+                                            Each image becomes its own scan
+                                        </span>
+                                    </span>
+                                </label>
+                                <label
+                                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                                        combineBatchAsMultiPage
+                                            ? 'border-primary bg-accent/60'
+                                            : 'border-border hover:bg-muted/40'
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="batch_mode"
+                                        checked={combineBatchAsMultiPage}
+                                        onChange={() => setCombineBatchAsMultiPage(true)}
+                                        className="mt-0.5 size-4 shrink-0"
+                                    />
+                                    <span>
+                                        <span className="inline-flex items-center gap-1 font-medium">
+                                            <Layers className="size-3.5" aria-hidden="true" />
+                                            Combine into 1 multi-page document
+                                        </span>
+                                        <span className="text-muted-foreground block">
+                                            Great for contracts, IDs &amp; multi-page PDF
+                                        </span>
+                                    </span>
+                                </label>
+                            </div>
+
+                            {combineBatchAsMultiPage && (
+                                <div className="grid gap-1">
+                                    <label htmlFor={batchTitleId} className="text-muted-foreground text-xs font-medium">
+                                        Combined Document Title (optional)
+                                    </label>
+                                    <Input
+                                        id={batchTitleId}
+                                        value={batchTitle}
+                                        onChange={(e) => setBatchTitle(e.target.value)}
+                                        placeholder="e.g. Rental Contract (4 pages)"
+                                        maxLength={120}
+                                        className="text-base sm:text-sm"
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {stage === 'batch_running' && (
+                        <div className="space-y-1.5" aria-live="polite">
+                            <div className="flex items-center justify-between text-xs">
+                                <span className="font-medium">
+                                    Processing {Math.min(completedBatchCount + 1, batchItems.length)} of{' '}
+                                    {batchItems.length}…
+                                </span>
+                                <span className="text-muted-foreground tabular-nums">
+                                    {Math.round((completedBatchCount / batchItems.length) * 100)}%
+                                </span>
+                            </div>
+                            <progress
+                                value={completedBatchCount}
+                                max={batchItems.length}
+                                className="h-2 w-full overflow-hidden rounded-full"
+                                aria-label="Batch scan progress"
+                            />
+                        </div>
+                    )}
+
+                    <ul className="divide-border bg-background border-border max-h-52 divide-y overflow-y-auto rounded-lg border text-xs">
+                        {batchItems.map((item, idx) => (
+                            <li key={item.id} className="flex min-w-0 items-center justify-between gap-2 px-3 py-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="text-muted-foreground w-5 shrink-0 tabular-nums">
+                                        {idx + 1}.
+                                    </span>
+                                    <span className="truncate font-medium">{item.file.name}</span>
+                                    <span className="text-muted-foreground shrink-0">
+                                        ({item.sizeLabel ?? formatBytes(item.file.size)})
+                                    </span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    {item.status === 'queued' && (
+                                        <span className="text-muted-foreground">Queued</span>
+                                    )}
+                                    {(item.status === 'cropping' || item.status === 'uploading') && (
+                                        <span className="text-primary inline-flex items-center gap-1">
+                                            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                            {item.status === 'cropping' ? 'Cropping…' : 'OCR…'}
+                                        </span>
+                                    )}
+                                    {item.status === 'done' && (
+                                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                                            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                                            Done
+                                        </span>
+                                    )}
+                                    {item.status === 'error' && (
+                                        <span
+                                            className="text-destructive inline-flex items-center gap-1"
+                                            title={item.error}
+                                        >
+                                            <XCircle className="size-3.5" aria-hidden="true" />
+                                            Failed
+                                        </span>
+                                    )}
+                                    {stage === 'batch_ready' && (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setBatchItems((prev) => {
+                                                    const next = prev.filter((x) => x.id !== item.id);
+                                                    if (next.length === 0) setStage('idle');
+                                                    return next;
+                                                })
+                                            }
+                                            aria-label={`Remove ${item.file.name}`}
+                                            className="text-muted-foreground hover:text-foreground rounded p-0.5"
+                                        >
+                                            <X className="size-3.5" aria-hidden="true" />
+                                        </button>
+                                    )}
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+
+                    {stage === 'batch_ready' && (
+                        <div className="flex justify-end">
+                            <Button
+                                type="button"
+                                onClick={() => void handleStartBatch()}
+                                className="min-h-11 w-full gap-2 px-5 sm:w-auto"
+                            >
+                                <Check className="size-4" aria-hidden="true" />
+                                {combineBatchAsMultiPage
+                                    ? `Combine & Scan ${batchItems.length} Pages`
+                                    : `Start Batch Scan (${batchItems.length} Images)`}
+                            </Button>
+                        </div>
+                    )}
+                </div>
+            ) : stage === 'reviewing' && pendingReview ? (
+                /* Pre-OCR Interactive Review State (Single Upload) */
                 <div className="bg-muted/30 border-border mt-4 min-w-0 space-y-4 rounded-xl border p-3.5 sm:p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
-                            <h3 className="text-sm font-semibold">Fine-Tune Crop &amp; Preview</h3>
+                            <h3 className="text-sm font-semibold">
+                                Fine-Tune Crop &amp; Preview{' '}
+                                <span className="text-muted-foreground font-normal">
+                                    ({formatBytes(pendingReview.croppedBlob.size)})
+                                </span>
+                            </h3>
                             <p className="text-muted-foreground text-xs">
                                 Drag any green corner to adjust — the cropped preview updates automatically.
                             </p>
@@ -460,10 +894,10 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                 <ScanLine className="size-6" aria-hidden="true" />
                             </div>
                             <p className="mt-3 text-sm font-medium">
-                                Scan live with real-time edge detection, or drop a document photo here
+                                Scan live with real-time edge detection, or drop one or multiple document photos here
                             </p>
                             <p className="text-muted-foreground mt-1 text-xs">
-                                Live camera highlights document edges in real time — tap Capture whenever you&apos;re ready
+                                Live camera highlights document edges in real time — select multiple gallery photos for batch upload
                             </p>
 
                             <div className="mt-5 flex w-full flex-col items-stretch justify-center gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
@@ -484,7 +918,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                     onClick={() => fileInputRef.current?.click()}
                                 >
                                     <Upload className="size-4 shrink-0" aria-hidden="true" />
-                                    Upload Image
+                                    Upload Image(s)
                                 </Button>
                                 <Button
                                     type="button"
@@ -502,49 +936,107 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                 </div>
             )}
 
-            {/* Enhancement filter radio group + optional upload review checkbox */}
+            {/* Enhancement filter + Compression / Output Size + Review toggle */}
             <div className="mt-4 flex flex-col gap-3">
-                <fieldset>
-                    <legend className="text-muted-foreground mb-2 text-xs font-medium tracking-wide uppercase">
-                        Auto-Crop Enhancement
-                    </legend>
-                    <div className="grid gap-2 sm:grid-cols-3">
-                        {ENHANCEMENT_OPTIONS.map((opt) => {
-                            const checked = enhancement === opt.value;
-                            return (
-                                <label
-                                    key={opt.value}
-                                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                                        checked
-                                            ? 'border-primary bg-accent/60 text-foreground'
-                                            : 'border-border bg-background hover:bg-muted/50'
-                                    }`}
-                                >
-                                    <input
-                                        type="radio"
-                                        name="enhancement_mode"
-                                        value={opt.value}
-                                        checked={checked}
-                                        onChange={() => {
-                                            setEnhancement(opt.value);
-                                            if (pendingReview) {
-                                                void handleRefreshPendingReview(pendingReview.corners, opt.value);
-                                            }
-                                        }}
-                                        disabled={busy}
-                                        className="mt-0.5 size-4"
-                                    />
-                                    <span className="min-w-0">
-                                        <span className="block text-sm font-medium leading-tight">{opt.label}</span>
-                                        <span className="text-muted-foreground mt-0.5 block text-xs">{opt.hint}</span>
-                                    </span>
-                                </label>
-                            );
-                        })}
-                    </div>
-                </fieldset>
+                <div className="grid gap-3 lg:grid-cols-2">
+                    <fieldset className="min-w-0">
+                        <legend className="text-muted-foreground mb-2 text-xs font-medium tracking-wide uppercase">
+                            Auto-Crop Enhancement
+                        </legend>
+                        <div className="grid gap-2 sm:grid-cols-3">
+                            {ENHANCEMENT_OPTIONS.map((opt) => {
+                                const checked = enhancement === opt.value;
+                                return (
+                                    <label
+                                        key={opt.value}
+                                        className={`flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                                            checked
+                                                ? 'border-primary bg-accent/60 text-foreground'
+                                                : 'border-border bg-background hover:bg-muted/50'
+                                        }`}
+                                    >
+                                        <input
+                                            type="radio"
+                                            name="enhancement_mode"
+                                            value={opt.value}
+                                            checked={checked}
+                                            onChange={() => {
+                                                setEnhancement(opt.value);
+                                                if (pendingReview) {
+                                                    void handleRefreshPendingReview(pendingReview.corners, opt.value);
+                                                }
+                                            }}
+                                            disabled={busy}
+                                            className="mt-0.5 size-4 shrink-0"
+                                        />
+                                        <span className="min-w-0">
+                                            <span className="block truncate text-xs font-medium leading-tight">
+                                                {opt.label}
+                                            </span>
+                                            <span className="text-muted-foreground mt-0.5 block truncate text-[11px]">
+                                                {opt.hint}
+                                            </span>
+                                        </span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                    </fieldset>
 
-                <label htmlFor={reviewToggleId} className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                    <fieldset className="min-w-0">
+                        <legend className="text-muted-foreground mb-2 inline-flex items-center gap-1.5 text-xs font-medium tracking-wide uppercase">
+                            <Gauge className="size-3.5" aria-hidden="true" />
+                            File Size &amp; Format
+                        </legend>
+                        <div className="grid gap-2 sm:grid-cols-3">
+                            {OUTPUT_PRESET_LIST.map((preset) => {
+                                const checked = outputPreset === preset.value;
+                                return (
+                                    <label
+                                        key={preset.value}
+                                        className={`flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                                            checked
+                                                ? 'border-primary bg-accent/60 text-foreground'
+                                                : 'border-border bg-background hover:bg-muted/50'
+                                        }`}
+                                    >
+                                        <input
+                                            type="radio"
+                                            name="output_preset"
+                                            value={preset.value}
+                                            checked={checked}
+                                            onChange={() => {
+                                                onOutputPresetChange(preset.value);
+                                                if (pendingReview) {
+                                                    void handleRefreshPendingReview(
+                                                        pendingReview.corners,
+                                                        enhancement,
+                                                        preset.value,
+                                                    );
+                                                }
+                                            }}
+                                            disabled={busy}
+                                            className="mt-0.5 size-4 shrink-0"
+                                        />
+                                        <span className="min-w-0">
+                                            <span className="block truncate text-xs font-medium leading-tight">
+                                                {preset.label}
+                                            </span>
+                                            <span className="text-muted-foreground mt-0.5 block truncate text-[11px]">
+                                                {preset.hint}
+                                            </span>
+                                        </span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                    </fieldset>
+                </div>
+
+                <label
+                    htmlFor={reviewToggleId}
+                    className="text-muted-foreground inline-flex w-fit cursor-pointer items-center gap-2 text-xs"
+                >
                     <input
                         id={reviewToggleId}
                         type="checkbox"
@@ -553,7 +1045,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                         disabled={busy}
                         className="size-4 rounded"
                     />
-                    <span>Review &amp; adjust crop corners before running OCR on uploaded images</span>
+                    <span>Review &amp; adjust crop corners before running OCR on single uploaded images</span>
                 </label>
             </div>
 
@@ -570,6 +1062,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
             <LiveCameraScanner
                 open={liveCameraOpen}
                 enhancement={enhancement}
+                outputPreset={outputPreset}
                 onClose={() => setLiveCameraOpen(false)}
                 onConfirmCapture={handleLiveCaptureConfirm}
                 onFallbackNativeCamera={() => cameraInputRef.current?.click()}
