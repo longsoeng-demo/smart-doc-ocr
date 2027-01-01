@@ -4,10 +4,10 @@ Automatic **Smart Document Crop** and **OCR Text Extraction** built with the off
 
 ## Features
 
-- **Automatic Smart Document Crop (Zero Manual Effort)**:
-  - Upload an image or take a photo directly from mobile camera (`capture="environment"`).
-  - Automatically models the background border, segments the paper document with Otsu thresholding + morphological closing, extracts the largest connected document contour, fits an optimal 4-corner convex quadrilateral, and performs a **bilinear-interpolated 4-point projective perspective warp**.
-  - Optional enhancement filters: **Smart Enhance** (clean white paper + crisp ink), **Original Color**, or **High-Contrast B&W**.
+- **Live Real-Time Camera Scanner & Multi-Cue Smart Crop**:
+  - Open **Live Camera Scan** (`getUserMedia`, requires HTTPS on mobile browsers) to see the green 4-corner document boundary tracking your document in real time, with corner smoothing, flashlight/flip controls, and optional **Auto-Capture** once steady.
+  - Multi-strategy edge detector handles uneven lighting, shadows, and varied desk surfaces by scoring candidate quadrilaterals against actual Sobel border edges and applying a **bilinear-interpolated 4-point projective perspective warp**.
+  - Instant post-capture corner review (plus optional pre-OCR review for uploaded images) and enhancement filters: **Smart Enhance**, **Original Color**, or **High-Contrast B&W**.
   - Optional **Fine-Tune Crop** view lets you drag or keyboard-nudge any of the 4 corners and re-run OCR anytime.
 - **Server-Side Tesseract OCR**:
   - Runs `tesseract` safely via Symfony `Process` (`App\Services\OcrService`) with TSV word-level confidence scoring and automatic document title suggestion.

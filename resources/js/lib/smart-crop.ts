@@ -12,6 +12,8 @@ export type EnhancementMode = 'enhance' | 'original' | 'bw';
 export interface SmartCropDetection {
     corners: QuadCorners;
     detected: boolean;
+    /** Quality score in [0, 1] reflecting edge alignment and geometry */
+    score: number;
     coverageRatio: number;
 }
 
@@ -25,11 +27,11 @@ export interface SmartCropResult {
     coverageRatio: number;
 }
 
-const DEFAULT_INSET_CORNERS: QuadCorners = [
-    { x: 0.04, y: 0.04 },
-    { x: 0.96, y: 0.04 },
-    { x: 0.96, y: 0.96 },
-    { x: 0.04, y: 0.96 },
+export const DEFAULT_INSET_CORNERS: QuadCorners = [
+    { x: 0.06, y: 0.06 },
+    { x: 0.94, y: 0.06 },
+    { x: 0.94, y: 0.94 },
+    { x: 0.06, y: 0.94 },
 ];
 
 /**
@@ -59,29 +61,93 @@ export function loadImageElement(source: File | Blob | string): Promise<HTMLImag
 }
 
 /**
- * Automatically detect the 4 corners of a document sheet inside a photo.
- * Uses border-background modeling, adaptive Otsu thresholding, morphological
- * closing, largest connected component extraction, convex hull, and optimal
- * 4-point quadrilateral approximation with an edge-based fallback.
+ * Automatically detect the 4 corners of a document from an HTMLImageElement.
  */
-export function detectDocumentCorners(img: HTMLImageElement): SmartCropDetection {
-    const maxDim = 400;
+export function detectDocumentCorners(img: HTMLImageElement, maxDim = 400): SmartCropDetection {
     const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(32, Math.round(img.naturalWidth * scale));
-    const h = Math.max(32, Math.round(img.naturalHeight * scale));
+    const w = Math.max(40, Math.round(img.naturalWidth * scale));
+    const h = Math.max(40, Math.round(img.naturalHeight * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) {
-        return { corners: DEFAULT_INSET_CORNERS, detected: false, coverageRatio: 0.85 };
+        return { corners: DEFAULT_INSET_CORNERS, detected: false, score: 0, coverageRatio: 0.78 };
     }
 
     ctx.drawImage(img, 0, 0, w, h);
-    const { data } = ctx.getImageData(0, 0, w, h);
+    return detectDocumentCornersFromImageData(ctx.getImageData(0, 0, w, h));
+}
 
-    // 1. Model background color from the outer 4% border ring
+/**
+ * Fast real-time detection directly from a live <video> element using a reusable
+ * offscreen canvas (avoids per-frame DOM allocations for smooth 10-15 FPS live preview).
+ */
+export function detectDocumentCornersFromVideo(
+    video: HTMLVideoElement,
+    workCanvas: HTMLCanvasElement,
+    maxDim = 260,
+): SmartCropDetection {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) {
+        return { corners: DEFAULT_INSET_CORNERS, detected: false, score: 0, coverageRatio: 0 };
+    }
+
+    const scale = Math.min(1, maxDim / Math.max(vw, vh));
+    const w = Math.max(40, Math.round(vw * scale));
+    const h = Math.max(40, Math.round(vh * scale));
+
+    if (workCanvas.width !== w || workCanvas.height !== h) {
+        workCanvas.width = w;
+        workCanvas.height = h;
+    }
+
+    const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+        return { corners: DEFAULT_INSET_CORNERS, detected: false, score: 0, coverageRatio: 0 };
+    }
+
+    ctx.drawImage(video, 0, 0, w, h);
+    return detectDocumentCornersFromImageData(ctx.getImageData(0, 0, w, h));
+}
+
+/**
+ * Multi-strategy document corner detector tuned for real-world camera photos
+ * (uneven lighting, shadows, textured desks, light/dark backgrounds).
+ *
+ * Generates candidate quadrilaterals via 3 complementary segmentation passes
+ * (background color-distance, bright low-saturation paper sheet, and Sobel edge
+ * contrast), then scores each candidate by actual Sobel edge alignment along
+ * all 4 borders, corner angle regularity, and interior/exterior contrast.
+ */
+export function detectDocumentCornersFromImageData(imageData: ImageData): SmartCropDetection {
+    const { width: w, height: h, data } = imageData;
+    const total = w * h;
+
+    // 1. Precompute grayscale, saturation, and smoothed Sobel gradient magnitude
+    const gray = new Uint8Array(total);
+    const sat = new Float32Array(total);
+    let lumSum = 0;
+
+    for (let i = 0; i < total; i++) {
+        const p = i * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        gray[i] = Math.round(lum);
+        lumSum += lum;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        sat[i] = maxC > 0 ? (maxC - minC) / maxC : 0;
+    }
+
+    const blurred = boxBlur3x3(gray, w, h);
+    const gradMag = computeSobelMagnitude(blurred, w, h);
+
+    // 2. Model background color from outer 4% border ring (using median-like trimmed mean)
     const borderMarginX = Math.max(3, Math.round(w * 0.04));
     const borderMarginY = Math.max(3, Math.round(h * 0.04));
     let bgR = 0;
@@ -92,9 +158,7 @@ export function detectDocumentCorners(img: HTMLImageElement): SmartCropDetection
     for (let y = 0; y < h; y++) {
         const isYBorder = y < borderMarginY || y >= h - borderMarginY;
         for (let x = 0; x < w; x++) {
-            if (!isYBorder && x >= borderMarginX && x < w - borderMarginX) {
-                continue;
-            }
+            if (!isYBorder && x >= borderMarginX && x < w - borderMarginX) continue;
             const idx = (y * w + x) * 4;
             bgR += data[idx];
             bgG += data[idx + 1];
@@ -102,87 +166,127 @@ export function detectDocumentCorners(img: HTMLImageElement): SmartCropDetection
             bgCount++;
         }
     }
-
     bgR /= Math.max(1, bgCount);
     bgG /= Math.max(1, bgCount);
     bgB /= Math.max(1, bgCount);
     const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+    const avgLum = lumSum / total;
 
-    // 2. Compute foreground score per pixel (color distance + bright-paper boost)
-    const total = w * h;
-    const scores = new Uint8Array(total);
-    const gray = new Uint8Array(total);
-    const histogram = new Uint32Array(256);
+    const candidates: Array<QuadCorners> = [];
 
-    for (let i = 0; i < total; i++) {
-        const idx = i * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        gray[i] = Math.round(lum);
-
-        const dr = r - bgR;
-        const dg = g - bgG;
-        const db = b - bgB;
-        const colorDist = Math.sqrt(dr * dr + dg * dg + db * db);
-
-        // Paper documents are usually brighter & lower saturation than desk/table backgrounds
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        const saturation = maxC > 0 ? (maxC - minC) / maxC : 0;
-        const brightPaperBonus = bgLum < 175 && lum > bgLum + 25 && saturation < 0.28 ? 35 : 0;
-
-        const score = Math.min(255, Math.round(colorDist * 0.9 + brightPaperBonus));
-        scores[i] = score;
-        histogram[score]++;
+    // --- Strategy A: Border-color distance + bright-paper likelihood (Otsu) ---
+    {
+        const scores = new Uint8Array(total);
+        const hist = new Uint32Array(256);
+        for (let i = 0; i < total; i++) {
+            const p = i * 4;
+            const dist = Math.hypot(data[p] - bgR, data[p + 1] - bgG, data[p + 2] - bgB);
+            const paperBoost = bgLum < 185 && gray[i] > bgLum + 20 && sat[i] < 0.3 ? 40 : 0;
+            const s = Math.min(255, Math.round(dist * 0.85 + paperBoost));
+            scores[i] = s;
+            hist[s]++;
+        }
+        const th = Math.max(26, computeOtsuThreshold(hist, total));
+        const mask = new Uint8Array(total);
+        for (let i = 0; i < total; i++) mask[i] = scores[i] >= th ? 1 : 0;
+        const quad = extractQuadFromMask(mask, w, h);
+        if (quad) candidates.push(quad);
     }
 
-    // 3. Otsu threshold on foreground score
-    const otsuThreshold = Math.max(28, computeOtsuThreshold(histogram, total));
-    const mask = new Uint8Array(total);
-    for (let i = 0; i < total; i++) {
-        mask[i] = scores[i] >= otsuThreshold ? 1 : 0;
+    // --- Strategy B: Adaptive Local Paper Whiteness (handles uneven shadows & glare) ---
+    {
+        const integral = buildIntegralImage(blurred, w, h);
+        const radius = Math.max(14, Math.round(Math.min(w, h) * 0.16));
+        const mask = new Uint8Array(total);
+        const paperMinLum = Math.max(75, Math.min(185, avgLum * 0.88));
+
+        for (let y = 0; y < h; y++) {
+            const y1 = Math.max(0, y - radius);
+            const y2 = Math.min(h - 1, y + radius);
+            for (let x = 0; x < w; x++) {
+                const x1 = Math.max(0, x - radius);
+                const x2 = Math.min(w - 1, x + radius);
+                const localMean = queryIntegralMean(integral, w, x1, y1, x2, y2);
+                const i = y * w + x;
+                const isBrightLocal = blurred[i] >= localMean - 6 && blurred[i] >= paperMinLum;
+                const isLowSat = sat[i] < 0.28;
+                mask[i] = isBrightLocal && isLowSat ? 1 : 0;
+            }
+        }
+        const quad = extractQuadFromMask(mask, w, h);
+        if (quad) candidates.push(quad);
     }
 
-    // Morphological closing (dilate x2 -> erode x2) to seal dark text inside bright paper
-    const closed = morphErode(morphErode(morphDilate(morphDilate(mask, w, h), w, h), w, h), w, h);
+    // --- Strategy C: Global Otsu on grayscale (clean white sheet on darker surface) ---
+    {
+        const hist = new Uint32Array(256);
+        for (let i = 0; i < total; i++) hist[blurred[i]]++;
+        const otsu = computeOtsuThreshold(hist, total);
+        const mask = new Uint8Array(total);
+        for (let i = 0; i < total; i++) {
+            mask[i] = blurred[i] >= otsu && sat[i] < 0.38 ? 1 : 0;
+        }
+        const quad = extractQuadFromMask(mask, w, h);
+        if (quad) candidates.push(quad);
+    }
 
-    // 4. Find largest connected component not overwhelmingly filling the entire frame
-    const component = findLargestComponent(closed, w, h);
-    const coverage = component ? component.area / total : 0;
+    // --- Strategy D: Sobel Edge Envelope (handles colored documents / light desks) ---
+    {
+        const edgeQuad = detectViaEdges(gradMag, w, h);
+        if (edgeQuad) candidates.push(edgeQuad);
+    }
 
-    if (component && coverage >= 0.08 && coverage <= 0.95 && component.boundary.length >= 12) {
-        const hull = computeConvexHull(component.boundary);
-        const quad = approximateQuadFromHull(hull);
-        if (quad && isValidDocumentQuad(quad, w, h)) {
-            const ordered = orderQuadCorners(quad);
-            return {
-                corners: ordered.map((pt) => ({
-                    x: clamp01(pt.x / (w - 1)),
-                    y: clamp01(pt.y / (h - 1)),
-                })) as QuadCorners,
-                detected: true,
-                coverageRatio: coverage,
-            };
+    // 3. Score all candidates against real Sobel edge alignment + geometric regularity
+    let bestQuad: QuadCorners | null = null;
+    let bestScore = -1;
+
+    for (const quad of candidates) {
+        const s = scoreDocumentQuad(quad, gradMag, blurred, w, h);
+        if (s > bestScore) {
+            bestScore = s;
+            bestQuad = quad;
         }
     }
 
-    // 5. Fallback: Sobel edge density bounding box (handles documents with thin borders)
-    const edgeQuad = detectViaEdges(gray, w, h);
-    if (edgeQuad) {
+    if (bestQuad && bestScore >= 0.28) {
         return {
-            corners: edgeQuad,
+            corners: bestQuad,
             detected: true,
-            coverageRatio: computeNormalizedQuadArea(edgeQuad),
+            score: Math.min(1, bestScore),
+            coverageRatio: computeNormalizedQuadArea(bestQuad),
         };
     }
 
     return {
         corners: DEFAULT_INSET_CORNERS,
         detected: false,
-        coverageRatio: 0.85,
+        score: Math.max(0, bestScore),
+        coverageRatio: computeNormalizedQuadArea(DEFAULT_INSET_CORNERS),
     };
+}
+
+/**
+ * Smoothly blend two sets of 4 corners using Exponential Moving Average (EMA)
+ * to eliminate frame-to-frame jitter in the live camera viewfinder.
+ */
+export function smoothQuadCorners(prev: QuadCorners | null, next: QuadCorners, alpha = 0.35): QuadCorners {
+    if (!prev) return next;
+    return [0, 1, 2, 3].map((i) => ({
+        x: prev[i].x + (next[i].x - prev[i].x) * alpha,
+        y: prev[i].y + (next[i].y - prev[i].y) * alpha,
+    })) as QuadCorners;
+}
+
+/**
+ * Compute max corner displacement between two quads (used for auto-capture stability lock).
+ */
+export function maxCornerDrift(a: QuadCorners, b: QuadCorners): number {
+    let maxD = 0;
+    for (let i = 0; i < 4; i++) {
+        const d = Math.hypot(a[i].x - b[i].x, a[i].y - b[i].y);
+        if (d > maxD) maxD = d;
+    }
+    return maxD;
 }
 
 /**
@@ -197,7 +301,6 @@ export async function warpAndEnhanceDocument(
     const srcW = img.naturalWidth;
     const srcH = img.naturalHeight;
 
-    // Limit working source canvas to 2200px to keep perspective warp crisp and fast
     const srcScale = Math.min(1, 2200 / Math.max(srcW, srcH));
     const workW = Math.max(1, Math.round(srcW * srcScale));
     const workH = Math.max(1, Math.round(srcH * srcScale));
@@ -229,7 +332,6 @@ export async function warpAndEnhanceDocument(
     let dstW = Math.max(240, Math.round(Math.max(widthTop, widthBottom)));
     let dstH = Math.max(240, Math.round(Math.max(heightLeft, heightRight)));
 
-    // Cap output dimensions while preserving aspect ratio (optimal for Tesseract 300dpi clarity)
     const maxOut = 1650;
     if (Math.max(dstW, dstH) > maxOut) {
         const s = maxOut / Math.max(dstW, dstH);
@@ -237,7 +339,6 @@ export async function warpAndEnhanceDocument(
         dstH = Math.round(dstH * s);
     }
 
-    // Solve homography mapping destination rectangle -> source quadrilateral
     const H = solveHomography(
         [
             { x: 0, y: 0 },
@@ -281,7 +382,6 @@ export async function warpAndEnhanceDocument(
                 continue;
             }
 
-            // Bilinear interpolation for sharp text strokes
             const x0 = Math.floor(sx);
             const y0 = Math.floor(sy);
             const fx = sx - x0;
@@ -384,7 +484,6 @@ export async function createSampleDocumentFile(): Promise<File> {
         throw new Error('Canvas unavailable');
     }
 
-    // 1. Textured dark walnut desk surface
     const deskGrad = ctx.createLinearGradient(0, 0, width, height);
     deskGrad.addColorStop(0, '#3b2b22');
     deskGrad.addColorStop(0.5, '#2d2019');
@@ -392,7 +491,6 @@ export async function createSampleDocumentFile(): Promise<File> {
     ctx.fillStyle = deskGrad;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle wood grain bands
     ctx.strokeStyle = 'rgba(255, 224, 195, 0.045)';
     for (let y = 0; y < height; y += 14) {
         ctx.lineWidth = 3 + (y % 5);
@@ -402,7 +500,6 @@ export async function createSampleDocumentFile(): Promise<File> {
         ctx.stroke();
     }
 
-    // 2. Render crisp printed invoice onto an offscreen sheet first
     const docW = 780;
     const docH = 1040;
     const docCanvas = document.createElement('canvas');
@@ -413,12 +510,10 @@ export async function createSampleDocumentFile(): Promise<File> {
     dctx.fillStyle = '#fcfbf7';
     dctx.fillRect(0, 0, docW, docH);
 
-    // Subtle paper border
     dctx.strokeStyle = '#e5e0d5';
     dctx.lineWidth = 2;
     dctx.strokeRect(1, 1, docW - 2, docH - 2);
 
-    // Header band
     dctx.fillStyle = '#142129';
     dctx.fillRect(52, 54, docW - 104, 6);
 
@@ -438,7 +533,6 @@ export async function createSampleDocumentFile(): Promise<File> {
     dctx.lineTo(docW - 52, 182);
     dctx.stroke();
 
-    // Billing block
     dctx.fillStyle = '#111827';
     dctx.font = 'bold 21px Arial, sans-serif';
     dctx.fillText('BILL TO:', 52, 228);
@@ -448,7 +542,6 @@ export async function createSampleDocumentFile(): Promise<File> {
     dctx.fillText('142 Norodom Blvd, Phnom Penh', 52, 290);
     dctx.fillText('Account Ref: MDC-8821', 52, 320);
 
-    // Table header
     dctx.fillStyle = '#f3f4f6';
     dctx.fillRect(52, 368, docW - 104, 48);
     dctx.fillStyle = '#111827';
@@ -479,22 +572,19 @@ export async function createSampleDocumentFile(): Promise<File> {
         dctx.stroke();
     });
 
-    // Totals
     dctx.fillStyle = '#111827';
     dctx.font = 'bold 26px Arial, sans-serif';
     dctx.fillText('TOTAL DUE:  $1,075.00', 385, 760);
 
-    // Footer note
     dctx.fillStyle = '#374151';
     dctx.font = '20px Arial, sans-serif';
     dctx.fillText('Payment Terms: Net 15 Days via Bank Transfer.', 52, 855);
     dctx.fillText('Thank you for your partnership with Northstar Studio.', 52, 892);
     dctx.fillText('Support: billing@northstarstudio.example', 52, 929);
 
-    // 3. Draw the paper sheet rotated & slightly tilted on the desk with realistic drop shadow
     ctx.save();
     ctx.translate(width * 0.51, height * 0.5);
-    ctx.rotate(-0.11); // ~ -6.3 deg natural handheld photo tilt
+    ctx.rotate(-0.11);
     ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
     ctx.shadowBlur = 34;
     ctx.shadowOffsetX = 14;
@@ -515,6 +605,204 @@ export async function createSampleDocumentFile(): Promise<File> {
 
 function clamp01(v: number): number {
     return Math.min(1, Math.max(0, v));
+}
+
+function boxBlur3x3(src: Uint8Array, w: number, h: number): Uint8Array {
+    const out = new Uint8Array(w * h);
+    for (let y = 1; y < h - 1; y++) {
+        const r0 = (y - 1) * w;
+        const r1 = y * w;
+        const r2 = (y + 1) * w;
+        for (let x = 1; x < w - 1; x++) {
+            out[r1 + x] = Math.round(
+                (src[r0 + x - 1] +
+                    src[r0 + x] +
+                    src[r0 + x + 1] +
+                    src[r1 + x - 1] +
+                    src[r1 + x] +
+                    src[r1 + x + 1] +
+                    src[r2 + x - 1] +
+                    src[r2 + x] +
+                    src[r2 + x + 1]) /
+                    9,
+            );
+        }
+    }
+    return out;
+}
+
+function computeSobelMagnitude(gray: Uint8Array, w: number, h: number): Float32Array {
+    const mags = new Float32Array(w * h);
+    for (let y = 1; y < h - 1; y++) {
+        const r0 = (y - 1) * w;
+        const r1 = y * w;
+        const r2 = (y + 1) * w;
+        for (let x = 1; x < w - 1; x++) {
+            const gx =
+                -gray[r0 + x - 1] +
+                gray[r0 + x + 1] -
+                2 * gray[r1 + x - 1] +
+                2 * gray[r1 + x + 1] -
+                gray[r2 + x - 1] +
+                gray[r2 + x + 1];
+            const gy =
+                -gray[r0 + x - 1] -
+                2 * gray[r0 + x] -
+                gray[r0 + x + 1] +
+                gray[r2 + x - 1] +
+                2 * gray[r2 + x] +
+                gray[r2 + x + 1];
+            mags[r1 + x] = Math.hypot(gx, gy);
+        }
+    }
+    return mags;
+}
+
+function buildIntegralImage(gray: Uint8Array, w: number, h: number): Uint32Array {
+    const stride = w + 1;
+    const integral = new Uint32Array(stride * (h + 1));
+    for (let y = 0; y < h; y++) {
+        let rowSum = 0;
+        const srcRow = y * w;
+        const dstRow = (y + 1) * stride;
+        const prevRow = y * stride;
+        for (let x = 0; x < w; x++) {
+            rowSum += gray[srcRow + x];
+            integral[dstRow + x + 1] = integral[prevRow + x + 1] + rowSum;
+        }
+    }
+    return integral;
+}
+
+function queryIntegralMean(integral: Uint32Array, w: number, x1: number, y1: number, x2: number, y2: number): number {
+    const stride = w + 1;
+    const sum =
+        integral[(y2 + 1) * stride + (x2 + 1)] -
+        integral[y1 * stride + (x2 + 1)] -
+        integral[(y2 + 1) * stride + x1] +
+        integral[y1 * stride + x1];
+    const count = Math.max(1, (x2 - x1 + 1) * (y2 - y1 + 1));
+    return sum / count;
+}
+
+function extractQuadFromMask(rawMask: Uint8Array, w: number, h: number): QuadCorners | null {
+    // Closing (dilate x2 -> erode x2) seals printed text inside bright paper
+    const closed = morphErode(morphErode(morphDilate(morphDilate(rawMask, w, h), w, h), w, h), w, h);
+    const component = findBestDocumentComponent(closed, w, h);
+    if (!component || component.boundary.length < 12) return null;
+
+    const hull = computeConvexHull(component.boundary);
+    const quad = approximateQuadFromHull(hull);
+    if (!quad || !isValidDocumentQuad(quad, w, h)) return null;
+
+    const ordered = orderQuadCorners(quad);
+    return ordered.map((pt) => ({
+        x: clamp01(pt.x / (w - 1)),
+        y: clamp01(pt.y / (h - 1)),
+    })) as QuadCorners;
+}
+
+/**
+ * Score a candidate normalized quadrilateral by real border edge strength,
+ * interior/exterior contrast, corner angles, and plausible document area.
+ */
+function scoreDocumentQuad(
+    quad: QuadCorners,
+    gradMag: Float32Array,
+    gray: Uint8Array,
+    w: number,
+    h: number,
+): number {
+    const pts = quad.map((p) => ({ x: p.x * (w - 1), y: p.y * (h - 1) }));
+    const areaRatio = computeNormalizedQuadArea(quad);
+    if (areaRatio < 0.08 || areaRatio > 0.94) return 0;
+
+    // 1. Angle regularity (documents have corners reasonably close to 90 degrees)
+    let angleScore = 1;
+    for (let i = 0; i < 4; i++) {
+        const prev = pts[(i + 3) % 4];
+        const curr = pts[i];
+        const next = pts[(i + 1) % 4];
+        const v1x = prev.x - curr.x;
+        const v1y = prev.y - curr.y;
+        const v2x = next.x - curr.x;
+        const v2y = next.y - curr.y;
+        const m1 = Math.hypot(v1x, v1y);
+        const m2 = Math.hypot(v2x, v2y);
+        if (m1 < Math.min(w, h) * 0.14 || m2 < Math.min(w, h) * 0.14) return 0;
+        const cosA = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
+        const deg = (Math.acos(cosA) * 180) / Math.PI;
+        if (deg < 42 || deg > 142) return 0;
+        angleScore *= 1 - Math.abs(90 - deg) / 95;
+    }
+
+    // 2. Sample Sobel gradient & inside/outside luminance contrast along all 4 edges
+    const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4;
+    const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4;
+    const samplesPerEdge = 24;
+    let edgeGradientSum = 0;
+    let strongEdgeHits = 0;
+    let contrastSum = 0;
+    let totalSamples = 0;
+    let borderTouchCount = 0;
+
+    for (let e = 0; e < 4; e++) {
+        const a = pts[e];
+        const b = pts[(e + 1) % 4];
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        if (mx < 3 || mx > w - 4 || my < 3 || my > h - 4) {
+            borderTouchCount++;
+        }
+
+        // Inward unit normal toward quad centroid
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const elen = Math.max(1, Math.hypot(ex, ey));
+        let nx = -ey / elen;
+        let ny = ex / elen;
+        if ((cx - mx) * nx + (cy - my) * ny < 0) {
+            nx = -nx;
+            ny = -ny;
+        }
+
+        for (let s = 2; s < samplesPerEdge - 2; s++) {
+            const t = s / (samplesPerEdge - 1);
+            const px = a.x + ex * t;
+            const py = a.y + ey * t;
+
+            // Search +/- 2px perpendicular to edge for peak gradient
+            let peakGrad = 0;
+            for (let d = -2; d <= 2; d++) {
+                const sx = Math.min(w - 2, Math.max(1, Math.round(px + nx * d)));
+                const sy = Math.min(h - 2, Math.max(1, Math.round(py + ny * d)));
+                const g = gradMag[sy * w + sx];
+                if (g > peakGrad) peakGrad = g;
+            }
+            edgeGradientSum += Math.min(180, peakGrad) / 180;
+            if (peakGrad > 32) strongEdgeHits++;
+
+            // Inside vs outside brightness contrast (paper is typically brighter than background)
+            const inX = Math.min(w - 1, Math.max(0, Math.round(px + nx * 5)));
+            const inY = Math.min(h - 1, Math.max(0, Math.round(py + ny * 5)));
+            const outX = Math.min(w - 1, Math.max(0, Math.round(px - nx * 5)));
+            const outY = Math.min(h - 1, Math.max(0, Math.round(py - ny * 5)));
+            const diff = Math.abs(gray[inY * w + inX] - gray[outY * w + outX]);
+            contrastSum += Math.min(90, diff) / 90;
+            totalSamples++;
+        }
+    }
+
+    // Penalize boxes hugging all 4 frame borders (usually background fallback, not a real page)
+    if (borderTouchCount >= 4) return 0.1;
+    const borderPenalty = borderTouchCount >= 3 ? 0.65 : 1;
+
+    const avgEdge = edgeGradientSum / Math.max(1, totalSamples);
+    const edgeSupportRatio = strongEdgeHits / Math.max(1, totalSamples);
+    const avgContrast = contrastSum / Math.max(1, totalSamples);
+    const areaPreference = areaRatio >= 0.16 && areaRatio <= 0.85 ? 1 : 0.82;
+
+    return (avgEdge * 0.42 + edgeSupportRatio * 0.28 + avgContrast * 0.18 + angleScore * 0.12) * borderPenalty * areaPreference;
 }
 
 function computeOtsuThreshold(histogram: Uint32Array, total: number): number {
@@ -599,11 +887,13 @@ function morphErode(src: Uint8Array, w: number, h: number): Uint8Array {
 interface ComponentResult {
     area: number;
     boundary: Array<{ x: number; y: number }>;
+    score: number;
 }
 
-function findLargestComponent(mask: Uint8Array, w: number, h: number): ComponentResult | null {
-    const visited = new Uint8Array(w * h);
-    const queue = new Int32Array(w * h);
+function findBestDocumentComponent(mask: Uint8Array, w: number, h: number): ComponentResult | null {
+    const total = w * h;
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(total);
     let best: ComponentResult | null = null;
 
     for (let y = 1; y < h - 1; y++) {
@@ -617,6 +907,12 @@ function findLargestComponent(mask: Uint8Array, w: number, h: number): Component
             visited[startIdx] = 1;
 
             let area = 0;
+            let sumX = 0;
+            let sumY = 0;
+            let touchesLeft = false;
+            let touchesRight = false;
+            let touchesTop = false;
+            let touchesBottom = false;
             const boundary: Array<{ x: number; y: number }> = [];
 
             while (head < tail) {
@@ -624,11 +920,18 @@ function findLargestComponent(mask: Uint8Array, w: number, h: number): Component
                 area++;
                 const cx = idx % w;
                 const cy = (idx - cx) / w;
+                sumX += cx;
+                sumY += cy;
+
+                if (cx <= 2) touchesLeft = true;
+                if (cx >= w - 3) touchesRight = true;
+                if (cy <= 2) touchesTop = true;
+                if (cy >= h - 3) touchesBottom = true;
 
                 let isBoundary = false;
                 const neighbors = [idx - 1, idx + 1, idx - w, idx + w];
                 for (const n of neighbors) {
-                    if (n < 0 || n >= w * h || !mask[n]) {
+                    if (n < 0 || n >= total || !mask[n]) {
                         isBoundary = true;
                         continue;
                     }
@@ -642,8 +945,19 @@ function findLargestComponent(mask: Uint8Array, w: number, h: number): Component
                 }
             }
 
-            if (!best || area > best.area) {
-                best = { area, boundary };
+            const ratio = area / total;
+            if (ratio < 0.08 || ratio > 0.94) continue;
+
+            const borderHits =
+                (touchesLeft ? 1 : 0) + (touchesRight ? 1 : 0) + (touchesTop ? 1 : 0) + (touchesBottom ? 1 : 0);
+            if (borderHits === 4 && ratio > 0.85) continue;
+
+            // Favor larger components closer to the center of the camera viewfinder
+            const centerDist = Math.hypot(sumX / area / w - 0.5, sumY / area / h - 0.5);
+            const score = ratio * (1 - centerDist * 0.65) * (borderHits >= 3 ? 0.65 : 1);
+
+            if (!best || score > best.score) {
+                best = { area, boundary, score };
             }
         }
     }
@@ -678,19 +992,13 @@ function computeConvexHull(points: Array<{ x: number; y: number }>): Array<{ x: 
     return lower.concat(upper);
 }
 
-/**
- * Reduce a convex hull to the maximum-area 4-vertex quadrilateral.
- * Because convex hulls of document sheets have ~10–40 vertices, exact search
- * over reduced vertices gives ultra-accurate corners even for tilted documents!
- */
 function approximateQuadFromHull(
     hull: Array<{ x: number; y: number }>,
 ): [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint] | null {
     if (hull.length < 4) return null;
 
-    // Iteratively drop the vertex contributing the least triangle area until <= 24 points
     const pts = [...hull];
-    while (pts.length > 24) {
+    while (pts.length > 20) {
         let minIdx = 0;
         let minArea = Infinity;
         for (let i = 0; i < pts.length; i++) {
@@ -737,10 +1045,8 @@ function orderQuadCorners(points: NormalizedPoint[]): QuadCorners {
     const cx = points.reduce((s, p) => s + p.x, 0) / points.length;
     const cy = points.reduce((s, p) => s + p.y, 0) / points.length;
 
-    // Sort clockwise around centroid starting from top-left
     const sorted = [...points].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
 
-    // Rotate array so index 0 is the corner closest to top-left (smallest x + y)
     let tlIdx = 0;
     let minSum = Infinity;
     sorted.forEach((p, idx) => {
@@ -751,21 +1057,19 @@ function orderQuadCorners(points: NormalizedPoint[]): QuadCorners {
         }
     });
 
-    const rotated = [
+    return [
         sorted[tlIdx],
         sorted[(tlIdx + 1) % 4],
         sorted[(tlIdx + 2) % 4],
         sorted[(tlIdx + 3) % 4],
     ] as QuadCorners;
-
-    return rotated;
 }
 
 function isValidDocumentQuad(quad: QuadCorners, w: number, h: number): boolean {
     const ordered = orderQuadCorners(quad);
     const [tl, tr, br, bl] = ordered;
 
-    const minSide = Math.min(w, h) * 0.16;
+    const minSide = Math.min(w, h) * 0.14;
     if (
         Math.hypot(tr.x - tl.x, tr.y - tl.y) < minSide ||
         Math.hypot(br.x - tr.x, br.y - tr.y) < minSide ||
@@ -786,74 +1090,41 @@ function isValidDocumentQuad(quad: QuadCorners, w: number, h: number): boolean {
         );
 
     const ratio = area / (w * h);
-    return ratio >= 0.08 && ratio <= 0.96;
+    return ratio >= 0.08 && ratio <= 0.95;
 }
 
-function detectViaEdges(gray: Uint8Array, w: number, h: number): QuadCorners | null {
-    const mags = new Float32Array(w * h);
+function detectViaEdges(mags: Float32Array, w: number, h: number): QuadCorners | null {
     let sum = 0;
     let count = 0;
-
-    for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-            const i = y * w + x;
-            const gx =
-                -gray[i - w - 1] +
-                gray[i - w + 1] -
-                2 * gray[i - 1] +
-                2 * gray[i + 1] -
-                gray[i + w - 1] +
-                gray[i + w + 1];
-            const gy =
-                -gray[i - w - 1] -
-                2 * gray[i - w] -
-                gray[i - w + 1] +
-                gray[i + w - 1] +
-                2 * gray[i + w] +
-                gray[i + w + 1];
-            const mag = Math.hypot(gx, gy);
-            mags[i] = mag;
-            sum += mag;
+    for (let y = 2; y < h - 2; y++) {
+        for (let x = 2; x < w - 2; x++) {
+            sum += mags[y * w + x];
             count++;
         }
     }
 
-    const threshold = Math.max(45, (sum / Math.max(1, count)) * 2.2);
-    let minX = w;
-    let minY = h;
-    let maxX = 0;
-    let maxY = 0;
-    let edgeHits = 0;
+    const threshold = Math.max(42, (sum / Math.max(1, count)) * 2.3);
+    const edgePoints: Array<{ x: number; y: number }> = [];
 
-    for (let y = 2; y < h - 2; y++) {
-        for (let x = 2; x < w - 2; x++) {
+    for (let y = 3; y < h - 3; y++) {
+        for (let x = 3; x < w - 3; x++) {
             if (mags[y * w + x] >= threshold) {
-                edgeHits++;
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
+                edgePoints.push({ x, y });
             }
         }
     }
 
-    if (edgeHits < 40 || maxX - minX < w * 0.25 || maxY - minY < h * 0.25) {
-        return null;
-    }
+    if (edgePoints.length < 40) return null;
 
-    const padX = w * 0.03;
-    const padY = h * 0.03;
-    const x1 = clamp01((minX - padX) / (w - 1));
-    const y1 = clamp01((minY - padY) / (h - 1));
-    const x2 = clamp01((maxX + padX) / (w - 1));
-    const y2 = clamp01((maxY + padY) / (h - 1));
+    const hull = computeConvexHull(edgePoints);
+    const quad = approximateQuadFromHull(hull);
+    if (!quad || !isValidDocumentQuad(quad, w, h)) return null;
 
-    return [
-        { x: x1, y: y1 },
-        { x: x2, y: y1 },
-        { x: x2, y: y2 },
-        { x: x1, y: y2 },
-    ];
+    const ordered = orderQuadCorners(quad);
+    return ordered.map((pt) => ({
+        x: clamp01(pt.x / (w - 1)),
+        y: clamp01(pt.y / (h - 1)),
+    })) as QuadCorners;
 }
 
 function computeNormalizedQuadArea(quad: QuadCorners): number {
@@ -864,9 +1135,6 @@ function computeNormalizedQuadArea(quad: QuadCorners): number {
     );
 }
 
-/**
- * Solve 8x8 projective homography mapping 4 source points -> 4 destination points.
- */
 function solveHomography(src: QuadCorners, dst: QuadCorners): number[] {
     const A: number[][] = [];
     const B: number[] = [];
@@ -927,7 +1195,6 @@ function applyDocumentEnhancement(pixels: Uint8ClampedArray, w: number, h: numbe
         lumHist[lum]++;
     }
 
-    // Find 2nd and 92nd percentile luminance to whiten paper background and deepen ink
     let lowCut = 0;
     let highCut = 255;
     let acc = 0;
@@ -953,7 +1220,6 @@ function applyDocumentEnhancement(pixels: Uint8ClampedArray, w: number, h: numbe
             const idx = i * 4;
             for (let c = 0; c < 3; c++) {
                 const stretched = ((pixels[idx + c] - lowCut) / span) * 255;
-                // Gentle S-curve contrast boost while preserving crisp dark ink
                 const clamped = Math.min(255, Math.max(0, stretched));
                 pixels[idx + c] = clamped > 228 ? 255 : Math.round(clamped);
             }
@@ -961,13 +1227,11 @@ function applyDocumentEnhancement(pixels: Uint8ClampedArray, w: number, h: numbe
         return;
     }
 
-    // 'bw' high-contrast document mode using Otsu threshold with soft anti-aliased transition
     const otsu = computeOtsuThreshold(lumHist, total);
     const thresh = Math.max(lowCut + 15, Math.min(highCut - 15, otsu));
     for (let i = 0; i < total; i++) {
         const idx = i * 4;
         const lum = 0.299 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.114 * pixels[idx + 2];
-        // Soft ramp around threshold keeps letter edges anti-aliased for higher OCR accuracy
         const v = lum < thresh - 18 ? 0 : lum > thresh + 14 ? 255 : Math.round(((lum - (thresh - 18)) / 32) * 255);
         pixels[idx] = v;
         pixels[idx + 1] = v;
