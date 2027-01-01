@@ -10,7 +10,18 @@ import {
     type QuadCorners,
     warpAndEnhanceDocument,
 } from '@/lib/smart-crop';
-import { Camera, Check, Flashlight, FlashlightOff, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
+import {
+    Camera,
+    Check,
+    Flashlight,
+    FlashlightOff,
+    Loader2,
+    Maximize2,
+    RefreshCw,
+    RotateCcw,
+    Sparkles,
+    X,
+} from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 export interface CapturedDocumentPayload {
@@ -18,6 +29,7 @@ export interface CapturedDocumentPayload {
     croppedBlob: Blob;
     croppedDataUrl: string;
     corners: QuadCorners;
+    enhancementMode: EnhancementMode;
     detected: boolean;
 }
 
@@ -32,11 +44,25 @@ interface LiveCameraScannerProps {
 interface ReviewState {
     originalFile: File;
     originalDataUrl: string;
+    autoCorners: QuadCorners;
     corners: QuadCorners;
     croppedDataUrl: string;
     croppedBlob: Blob;
     detected: boolean;
 }
+
+const FULL_FRAME_CORNERS: QuadCorners = [
+    { x: 0.01, y: 0.01 },
+    { x: 0.99, y: 0.01 },
+    { x: 0.99, y: 0.99 },
+    { x: 0.01, y: 0.99 },
+];
+
+const CAMERA_FILTERS: Array<{ value: EnhancementMode; label: string; videoFilter: string }> = [
+    { value: 'enhance', label: 'Smart Enhance', videoFilter: 'contrast(1.16) brightness(1.06)' },
+    { value: 'original', label: 'Original', videoFilter: 'none' },
+    { value: 'bw', label: 'B&W', videoFilter: 'grayscale(1) contrast(1.45) brightness(1.08)' },
+];
 
 export function LiveCameraScanner({
     open,
@@ -59,6 +85,7 @@ export function LiveCameraScanner({
     const maskId = useId();
 
     const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+    const [activeFilter, setActiveFilter] = useState<EnhancementMode>(enhancement);
     const [cameraError, setCameraError] = useState<string | null>(null);
     const [startingCamera, setStartingCamera] = useState<boolean>(false);
     const [torchSupported, setTorchSupported] = useState<boolean>(false);
@@ -71,6 +98,13 @@ export function LiveCameraScanner({
     // Post-capture review state
     const [review, setReview] = useState<ReviewState | null>(null);
     const [updatingPreview, setUpdatingPreview] = useState<boolean>(false);
+
+    // Keep camera filter synced when opening from dashboard
+    useEffect(() => {
+        if (open) {
+            setActiveFilter(enhancement);
+        }
+    }, [open, enhancement]);
 
     const stopStream = useCallback(() => {
         if (rafRef.current !== null) {
@@ -87,6 +121,29 @@ export function LiveCameraScanner({
         setTorchOn(false);
         setTorchSupported(false);
     }, []);
+
+    const rebuildReviewPreview = useCallback(
+        async (originalDataUrl: string, corners: QuadCorners, filter: EnhancementMode) => {
+            setUpdatingPreview(true);
+            try {
+                const img = await loadImageElement(originalDataUrl);
+                const warped = await warpAndEnhanceDocument(img, corners, filter);
+                setReview((prev) =>
+                    prev
+                        ? {
+                              ...prev,
+                              corners,
+                              croppedDataUrl: warped.dataUrl,
+                              croppedBlob: warped.blob,
+                          }
+                        : null,
+                );
+            } finally {
+                setUpdatingPreview(false);
+            }
+        },
+        [],
+    );
 
     const captureCurrentFrame = useCallback(async () => {
         const video = videoRef.current;
@@ -119,11 +176,12 @@ export function LiveCameraScanner({
                 smoothedCornersRef.current ??
                 (highResDetection.detected ? highResDetection.corners : DEFAULT_INSET_CORNERS);
 
-            const warped = await warpAndEnhanceDocument(img, chosenCorners, enhancement);
+            const warped = await warpAndEnhanceDocument(img, chosenCorners, activeFilter);
 
             setReview({
                 originalFile,
                 originalDataUrl,
+                autoCorners: chosenCorners,
                 corners: chosenCorners,
                 croppedDataUrl: warped.dataUrl,
                 croppedBlob: warped.blob,
@@ -134,7 +192,7 @@ export function LiveCameraScanner({
         } finally {
             captureLockRef.current = false;
         }
-    }, [enhancement, stopStream]);
+    }, [activeFilter, stopStream]);
 
     const startCamera = useCallback(
         async (mode: 'environment' | 'user') => {
@@ -274,6 +332,13 @@ export function LiveCameraScanner({
         }
     };
 
+    const handleFilterChange = (nextFilter: EnhancementMode) => {
+        setActiveFilter(nextFilter);
+        if (review) {
+            void rebuildReviewPreview(review.originalDataUrl, review.corners, nextFilter);
+        }
+    };
+
     const handleRetake = () => {
         setReview(null);
         void startCamera(facingMode);
@@ -284,24 +349,19 @@ export function LiveCameraScanner({
         setReview((prev) => (prev ? { ...prev, corners: nextCorners } : null));
     };
 
-    const handleRefreshPreview = async () => {
+    const handleCommitCorners = (committedCorners: QuadCorners) => {
         if (!review) return;
-        setUpdatingPreview(true);
-        try {
-            const img = await loadImageElement(review.originalDataUrl);
-            const warped = await warpAndEnhanceDocument(img, review.corners, enhancement);
-            setReview((prev) =>
-                prev
-                    ? {
-                          ...prev,
-                          croppedDataUrl: warped.dataUrl,
-                          croppedBlob: warped.blob,
-                      }
-                    : null,
-            );
-        } finally {
-            setUpdatingPreview(false);
-        }
+        void rebuildReviewPreview(review.originalDataUrl, committedCorners, activeFilter);
+    };
+
+    const handleResetAutoCorners = () => {
+        if (!review) return;
+        void rebuildReviewPreview(review.originalDataUrl, review.autoCorners, activeFilter);
+    };
+
+    const handleFullFrameCorners = () => {
+        if (!review) return;
+        void rebuildReviewPreview(review.originalDataUrl, FULL_FRAME_CORNERS, activeFilter);
     };
 
     const handleConfirm = async () => {
@@ -309,12 +369,13 @@ export function LiveCameraScanner({
         setUpdatingPreview(true);
         try {
             const img = await loadImageElement(review.originalDataUrl);
-            const warped = await warpAndEnhanceDocument(img, review.corners, enhancement);
+            const warped = await warpAndEnhanceDocument(img, review.corners, activeFilter);
             onConfirmCapture({
                 originalFile: review.originalFile,
                 croppedBlob: warped.blob,
                 croppedDataUrl: warped.dataUrl,
                 corners: review.corners,
+                enhancementMode: activeFilter,
                 detected: review.detected,
             });
             onClose();
@@ -326,6 +387,8 @@ export function LiveCameraScanner({
     const polygonPoints = liveCorners
         ? liveCorners.map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`).join(' ')
         : '';
+
+    const activeFilterConfig = CAMERA_FILTERS.find((f) => f.value === activeFilter) ?? CAMERA_FILTERS[0];
 
     const statusLabel = isDetected
         ? 'Document detected — tap Capture when ready'
@@ -339,11 +402,11 @@ export function LiveCameraScanner({
         >
             <div className="flex h-full flex-col">
                 {/* Top Header */}
-                <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/90 px-4 py-3">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-4 py-3">
                     <div className="flex items-center gap-2">
                         <Camera className="size-4 text-emerald-400" aria-hidden="true" />
                         <h1 id={titleId} className="text-sm font-semibold tracking-tight">
-                            {review ? 'Review Smart Crop' : 'Live Document Scanner'}
+                            {review ? 'Fine-Tune Crop & Filter' : 'Live Document Scanner'}
                         </h1>
                     </div>
 
@@ -388,75 +451,125 @@ export function LiveCameraScanner({
                     </div>
                 </div>
 
-                {/* Main Body: Live Viewfinder OR Post-Capture Review */}
+                {/* Main Body: Post-Capture Fine-Tune Crop (Top) OR Live Viewfinder */}
                 {review ? (
-                    <div className="flex flex-1 flex-col overflow-y-auto bg-neutral-950 p-4">
-                        <div className="mx-auto grid w-full max-w-4xl flex-1 items-start gap-4 md:grid-cols-2">
-                            <div className="space-y-2">
-                                <p className="text-xs font-medium text-white/75">
-                                    1. Drag any green corner to fine-tune (optional)
-                                </p>
-                                <SmartCropOverlay
-                                    imageUrl={review.originalDataUrl}
-                                    alt="Captured photo with adjustable crop corners"
-                                    corners={review.corners}
-                                    editable
-                                    onChange={handleAdjustCorners}
-                                />
-                                <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="sm"
-                                    onClick={() => void handleRefreshPreview()}
-                                    disabled={updatingPreview}
-                                    className="w-full"
-                                >
-                                    {updatingPreview ? (
-                                        <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
-                                    ) : null}
-                                    Update Cropped Preview
-                                </Button>
-                            </div>
+                    <>
+                        <div className="flex-1 overflow-y-auto bg-neutral-950 p-4">
+                            <div className="mx-auto grid w-full max-w-4xl items-start gap-5 md:grid-cols-2">
+                                {/* TOP / FIRST: Fine-Tune Crop Controls & Draggable Corners */}
+                                <div className="space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <p className="text-xs font-medium text-emerald-300">
+                                            Fine-Tune Crop — drag any green corner
+                                        </p>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={handleResetAutoCorners}
+                                                disabled={updatingPreview}
+                                                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/20 bg-white/5 px-2.5 text-xs text-white/90 hover:bg-white/15"
+                                            >
+                                                <Sparkles className="size-3 text-emerald-400" aria-hidden="true" />
+                                                Auto
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleFullFrameCorners}
+                                                disabled={updatingPreview}
+                                                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/20 bg-white/5 px-2.5 text-xs text-white/90 hover:bg-white/15"
+                                            >
+                                                <Maximize2 className="size-3" aria-hidden="true" />
+                                                Full
+                                            </button>
+                                        </div>
+                                    </div>
 
-                            <div className="space-y-2">
-                                <p className="text-xs font-medium text-emerald-300">2. Auto-Cropped Result</p>
-                                <div className="flex min-h-[260px] items-center justify-center rounded-lg border border-white/15 bg-neutral-900 p-3">
-                                    <img
-                                        src={review.croppedDataUrl}
-                                        alt="Straightened document preview"
-                                        className="max-h-[420px] w-auto rounded bg-white object-contain shadow-lg"
+                                    <SmartCropOverlay
+                                        imageUrl={review.originalDataUrl}
+                                        alt="Captured photo with adjustable crop corners"
+                                        corners={review.corners}
+                                        editable
+                                        onChange={handleAdjustCorners}
+                                        onCommit={handleCommitCorners}
                                     />
+
+                                    {/* Filter Switcher directly in Review */}
+                                    <div role="radiogroup" aria-label="Document filter" className="flex items-center gap-1.5">
+                                        {CAMERA_FILTERS.map((f) => {
+                                            const selected = activeFilter === f.value;
+                                            return (
+                                                <button
+                                                    key={f.value}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={selected}
+                                                    disabled={updatingPreview}
+                                                    onClick={() => handleFilterChange(f.value)}
+                                                    className={`flex-1 min-h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                                                        selected
+                                                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                                            : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/10'
+                                                    }`}
+                                                >
+                                                    {f.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                {/* Live Auto-Updating Cropped Result */}
+                                <div className="space-y-2">
+                                    <div className="flex items-center justify-between">
+                                        <p className="text-xs font-medium text-white/80">Cropped Preview</p>
+                                        {updatingPreview && (
+                                            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300">
+                                                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                                Updating…
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="flex min-h-[240px] items-center justify-center rounded-lg border border-white/15 bg-neutral-900 p-3">
+                                        <img
+                                            src={review.croppedDataUrl}
+                                            alt="Straightened document preview"
+                                            className="max-h-[420px] w-auto rounded bg-white object-contain shadow-lg"
+                                        />
+                                    </div>
                                 </div>
                             </div>
                         </div>
 
-                        <div className="mx-auto mt-5 flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={handleRetake}
-                                disabled={updatingPreview}
-                                className="min-h-11 gap-2 border-white/25 bg-transparent text-white hover:bg-white/10 hover:text-white"
-                            >
-                                <RotateCcw className="size-4" aria-hidden="true" />
-                                Retake
-                            </Button>
+                        {/* Sticky Bottom Decision Bar: Retake vs Use & Run OCR */}
+                        <div className="shrink-0 border-t border-white/10 bg-neutral-950/95 px-4 py-3.5">
+                            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3">
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={handleRetake}
+                                    disabled={updatingPreview}
+                                    className="min-h-11 gap-2 border-white/25 bg-transparent px-4 text-white hover:bg-white/10 hover:text-white"
+                                >
+                                    <RotateCcw className="size-4" aria-hidden="true" />
+                                    Retake Photo
+                                </Button>
 
-                            <Button
-                                type="button"
-                                onClick={() => void handleConfirm()}
-                                disabled={updatingPreview}
-                                className="min-h-11 gap-2 bg-emerald-600 px-6 text-white hover:bg-emerald-500"
-                            >
-                                {updatingPreview ? (
-                                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                                ) : (
-                                    <Check className="size-4" aria-hidden="true" />
-                                )}
-                                Use Crop &amp; Run OCR
-                            </Button>
+                                <Button
+                                    type="button"
+                                    onClick={() => void handleConfirm()}
+                                    disabled={updatingPreview}
+                                    className="min-h-11 gap-2 bg-emerald-600 px-5 text-white hover:bg-emerald-500"
+                                >
+                                    {updatingPreview ? (
+                                        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                                    ) : (
+                                        <Check className="size-4" aria-hidden="true" />
+                                    )}
+                                    Use Crop &amp; Run OCR
+                                </Button>
+                            </div>
                         </div>
-                    </div>
+                    </>
                 ) : cameraError ? (
                     <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
                         <div className="max-w-md space-y-4 rounded-xl border border-white/15 bg-neutral-900 p-6">
@@ -486,11 +599,11 @@ export function LiveCameraScanner({
                     </div>
                 ) : (
                     <>
-                        {/* Live Video + Real-Time Green Document Quadrilateral */}
+                        {/* Live Video + Real-Time Filter + Green Document Quadrilateral */}
                         <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black p-2">
                             <div
                                 aria-live="polite"
-                                className={`pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap backdrop-blur-md transition-colors ${
+                                className={`pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap backdrop-blur-md transition-colors ${
                                     isDetected
                                         ? 'border-emerald-400/70 bg-emerald-950/80 text-emerald-200'
                                         : 'border-white/20 bg-black/65 text-white/85'
@@ -511,7 +624,8 @@ export function LiveCameraScanner({
                                     autoPlay
                                     playsInline
                                     muted
-                                    className="block max-h-[calc(100dvh-168px)] max-w-full h-auto w-auto rounded-lg"
+                                    style={{ filter: activeFilterConfig.videoFilter }}
+                                    className="block max-h-[calc(100dvh-214px)] max-w-full h-auto w-auto rounded-lg transition-[filter] duration-150"
                                 />
 
                                 <svg
@@ -557,21 +671,49 @@ export function LiveCameraScanner({
                             </div>
                         </div>
 
-                        {/* Bottom Manual Shutter Bar */}
-                        <div className="flex items-center justify-center border-t border-white/10 bg-neutral-950 px-4 py-4">
-                            <button
-                                type="button"
-                                onClick={() => void captureCurrentFrame()}
-                                disabled={startingCamera}
-                                aria-label="Capture document photo"
-                                className="flex size-16 items-center justify-center rounded-full border-4 border-white bg-white/15 transition-transform active:scale-95 disabled:opacity-50"
+                        {/* Bottom Filter Strip + Manual Shutter Bar */}
+                        <div className="shrink-0 space-y-3 border-t border-white/10 bg-neutral-950 px-4 py-3.5">
+                            <div
+                                role="radiogroup"
+                                aria-label="Camera filter"
+                                className="mx-auto flex max-w-xs items-center justify-center gap-1.5"
                             >
-                                <span
-                                    className={`size-12 rounded-full transition-colors ${
-                                        isDetected ? 'bg-emerald-400' : 'bg-white'
-                                    }`}
-                                />
-                            </button>
+                                {CAMERA_FILTERS.map((f) => {
+                                    const selected = activeFilter === f.value;
+                                    return (
+                                        <button
+                                            key={f.value}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={selected}
+                                            onClick={() => handleFilterChange(f.value)}
+                                            className={`min-h-8 flex-1 rounded-full border px-3 text-xs font-medium transition-colors ${
+                                                selected
+                                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                                    : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/10'
+                                            }`}
+                                        >
+                                            {f.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            <div className="flex items-center justify-center">
+                                <button
+                                    type="button"
+                                    onClick={() => void captureCurrentFrame()}
+                                    disabled={startingCamera}
+                                    aria-label="Capture document photo"
+                                    className="flex size-16 items-center justify-center rounded-full border-4 border-white bg-white/15 transition-transform active:scale-95 disabled:opacity-50"
+                                >
+                                    <span
+                                        className={`size-12 rounded-full transition-colors ${
+                                            isDetected ? 'bg-emerald-400' : 'bg-white'
+                                        }`}
+                                    />
+                                </button>
+                            </div>
                         </div>
                     </>
                 )}

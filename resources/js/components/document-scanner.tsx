@@ -62,7 +62,9 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
         croppedDataUrl: string,
         corners: QuadCorners,
         detected: boolean,
+        modeOverride?: EnhancementMode,
     ) => {
+        const appliedMode = modeOverride ?? enhancement;
         setError(null);
         setPendingReview(null);
         setPreviewCroppedUrl(croppedDataUrl);
@@ -76,7 +78,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
         formData.append('original_image', originalFile);
         formData.append('cropped_image', croppedFile);
         formData.append('crop_corners', JSON.stringify(corners));
-        formData.append('enhancement_mode', enhancement);
+        formData.append('enhancement_mode', appliedMode);
         formData.append('ocr_language', language);
 
         router.post(route('documents.store'), formData, {
@@ -148,25 +150,30 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
     };
 
     const handleLiveCaptureConfirm = (payload: CapturedDocumentPayload) => {
+        setEnhancement(payload.enhancementMode);
         submitToOcrBackend(
             payload.originalFile,
             payload.croppedBlob,
             payload.croppedDataUrl,
             payload.corners,
             payload.detected,
+            payload.enhancementMode,
         );
     };
 
-    const handleRefreshPendingReview = async () => {
+    const handleRefreshPendingReview = async (cornersOverride?: QuadCorners, modeOverride?: EnhancementMode) => {
         if (!pendingReview) return;
+        const targetCorners = cornersOverride ?? pendingReview.corners;
+        const targetMode = modeOverride ?? enhancement;
         setRefreshingReview(true);
         try {
             const img = await loadImageElement(pendingReview.originalDataUrl);
-            const warped = await warpAndEnhanceDocument(img, pendingReview.corners, enhancement);
+            const warped = await warpAndEnhanceDocument(img, targetCorners, targetMode);
             setPendingReview((prev) =>
                 prev
                     ? {
                           ...prev,
+                          corners: targetCorners,
                           croppedDataUrl: warped.dataUrl,
                           croppedBlob: warped.blob,
                       }
@@ -325,9 +332,9 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                 <div className="bg-muted/30 border-border mt-4 space-y-4 rounded-xl border p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                            <h3 className="text-sm font-semibold">Review Auto-Detected Crop</h3>
+                            <h3 className="text-sm font-semibold">Fine-Tune Crop &amp; Preview</h3>
                             <p className="text-muted-foreground text-xs">
-                                Drag any green corner if needed, then confirm to run Tesseract OCR.
+                                Drag any green corner to adjust — the cropped preview updates automatically.
                             </p>
                         </div>
                         <Button
@@ -354,21 +361,17 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                 onChange={(corners) =>
                                     setPendingReview((prev) => (prev ? { ...prev, corners } : null))
                                 }
+                                onCommit={(corners) => void handleRefreshPendingReview(corners)}
                             />
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                className="w-full"
-                                onClick={() => void handleRefreshPendingReview()}
-                                disabled={refreshingReview}
-                            >
-                                {refreshingReview ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
-                                Refresh Cropped Preview
-                            </Button>
                         </div>
 
-                        <div className="bg-background border-border flex flex-col items-center justify-center rounded-lg border p-3">
+                        <div className="bg-background border-border relative flex flex-col items-center justify-center rounded-lg border p-3">
+                            {refreshingReview && (
+                                <span className="bg-background/90 text-primary absolute top-2 right-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
+                                    <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                    Updating…
+                                </span>
+                            )}
                             <img
                                 src={pendingReview.croppedDataUrl}
                                 alt="Preview of straightened document"
@@ -377,7 +380,22 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                         </div>
                     </div>
 
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                                setPendingReview(null);
+                                setStage('idle');
+                                setLiveCameraOpen(true);
+                            }}
+                            disabled={refreshingReview}
+                            className="min-h-11 gap-2"
+                        >
+                            <Camera className="size-4" aria-hidden="true" />
+                            Take Another Photo
+                        </Button>
+
                         <Button
                             type="button"
                             onClick={() => void handleConfirmPendingReview()}
@@ -501,7 +519,12 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                         name="enhancement_mode"
                                         value={opt.value}
                                         checked={checked}
-                                        onChange={() => setEnhancement(opt.value)}
+                                        onChange={() => {
+                                            setEnhancement(opt.value);
+                                            if (pendingReview) {
+                                                void handleRefreshPendingReview(pendingReview.corners, opt.value);
+                                            }
+                                        }}
                                         disabled={busy}
                                         className="mt-0.5 size-4"
                                     />
