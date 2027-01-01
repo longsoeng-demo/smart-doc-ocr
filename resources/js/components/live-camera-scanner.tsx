@@ -163,33 +163,66 @@ export function LiveCameraScanner({
 
     const captureCurrentFrame = useCallback(async () => {
         const video = videoRef.current;
+        const videoTrack = streamRef.current?.getVideoTracks()[0];
         if (!video || !video.videoWidth || !video.videoHeight || captureLockRef.current) return;
         captureLockRef.current = true;
 
         try {
-            const fullCanvas = document.createElement('canvas');
-            fullCanvas.width = video.videoWidth;
-            fullCanvas.height = video.videoHeight;
-            const ctx = fullCanvas.getContext('2d');
-            if (!ctx) {
-                captureLockRef.current = false;
-                return;
-            }
-            ctx.drawImage(video, 0, 0, fullCanvas.width, fullCanvas.height);
+            let originalBlob: Blob | null = null;
 
-            const originalDataUrl = fullCanvas.toDataURL('image/jpeg', 0.93);
-            const originalBlob = await new Promise<Blob>((resolve, reject) => {
-                fullCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Capture failed'))), 'image/jpeg', 0.93);
+            // 1. Prefer full-sensor hardware still capture (ImageCapture API) where available
+            //    This produces crisp 12MP+ photos with hardware autofocus & HDR instead of video frames.
+            const ImageCaptureCtor = (
+                window as unknown as {
+                    ImageCapture?: new (track: MediaStreamTrack) => { takePhoto: () => Promise<Blob> };
+                }
+            ).ImageCapture;
+
+            if (videoTrack && ImageCaptureCtor) {
+                try {
+                    const capturer = new ImageCaptureCtor(videoTrack);
+                    originalBlob = await capturer.takePhoto();
+                } catch {
+                    originalBlob = null;
+                }
+            }
+
+            // 2. Fallback: highest-resolution video frame at JPEG 0.97 quality
+            if (!originalBlob) {
+                const fullCanvas = document.createElement('canvas');
+                fullCanvas.width = video.videoWidth;
+                fullCanvas.height = video.videoHeight;
+                const ctx = fullCanvas.getContext('2d');
+                if (!ctx) {
+                    captureLockRef.current = false;
+                    return;
+                }
+                ctx.drawImage(video, 0, 0, fullCanvas.width, fullCanvas.height);
+                originalBlob = await new Promise<Blob>((resolve, reject) => {
+                    fullCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Capture failed'))), 'image/jpeg', 0.97);
+                });
+            }
+
+            const originalDataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result));
+                reader.onerror = () => reject(new Error('Could not read captured photo'));
+                reader.readAsDataURL(originalBlob!);
             });
-            const originalFile = new File([originalBlob], `camera-scan-${Date.now()}.jpg`, { type: 'image/jpeg' });
+
+            const ext = originalBlob.type === 'image/png' ? 'png' : 'jpg';
+            const originalFile = new File([originalBlob], `camera-scan-${Date.now()}.${ext}`, {
+                type: originalBlob.type || 'image/jpeg',
+            });
 
             stopStream();
 
             const img = await loadImageElement(originalDataUrl);
             const highResDetection = detectDocumentCorners(img, 420);
             const chosenCorners =
-                smoothedCornersRef.current ??
-                (highResDetection.detected ? highResDetection.corners : DEFAULT_INSET_CORNERS);
+                highResDetection.detected && highResDetection.score >= 0.38
+                    ? highResDetection.corners
+                    : (smoothedCornersRef.current ?? highResDetection.corners ?? DEFAULT_INSET_CORNERS);
 
             const warped = await warpAndEnhanceDocument(img, chosenCorners, activeFilter, 0);
 
@@ -234,8 +267,8 @@ export function LiveCameraScanner({
                 const stream = await navigator.mediaDevices.getUserMedia({
                     video: {
                         facingMode: { ideal: mode },
-                        width: { ideal: 1920 },
-                        height: { ideal: 1080 },
+                        width: { ideal: 3840 },
+                        height: { ideal: 2160 },
                     },
                     audio: false,
                 });
@@ -245,6 +278,27 @@ export function LiveCameraScanner({
                 if (videoRef.current) {
                     videoRef.current.srcObject = stream;
                     await videoRef.current.play();
+                }
+
+                // Request continuous autofocus, auto-exposure, and auto white-balance for sharp document text
+                const activeTrack = stream.getVideoTracks()[0];
+                if (activeTrack && typeof activeTrack.getCapabilities === 'function') {
+                    const caps = activeTrack.getCapabilities() as MediaTrackCapabilities & {
+                        focusMode?: string[];
+                        exposureMode?: string[];
+                        whiteBalanceMode?: string[];
+                    };
+                    const advancedConstraints: Record<string, string>[] = [];
+                    if (caps.focusMode?.includes('continuous')) advancedConstraints.push({ focusMode: 'continuous' });
+                    if (caps.exposureMode?.includes('continuous')) advancedConstraints.push({ exposureMode: 'continuous' });
+                    if (caps.whiteBalanceMode?.includes('continuous')) {
+                        advancedConstraints.push({ whiteBalanceMode: 'continuous' });
+                    }
+                    if (advancedConstraints.length > 0) {
+                        void activeTrack
+                            .applyConstraints({ advanced: advancedConstraints as MediaTrackConstraintSet[] })
+                            .catch(() => {});
+                    }
                 }
 
                 const detectTorchSupport = () => {
@@ -461,6 +515,18 @@ export function LiveCameraScanner({
                                         <span>{torchOn ? 'On' : 'Flash'}</span>
                                     </button>
                                 )}
+
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        onClose();
+                                        onFallbackNativeCamera();
+                                    }}
+                                    aria-label="Open phone native HD camera"
+                                    className="inline-flex min-h-9 items-center gap-1 rounded-full border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
+                                >
+                                    <span>HD</span>
+                                </button>
 
                                 <button
                                     type="button"

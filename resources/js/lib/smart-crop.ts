@@ -302,7 +302,7 @@ export async function warpAndEnhanceDocument(
     const srcW = img.naturalWidth;
     const srcH = img.naturalHeight;
 
-    const srcScale = Math.min(1, 2200 / Math.max(srcW, srcH));
+    const srcScale = Math.min(1, 3000 / Math.max(srcW, srcH));
     const workW = Math.max(1, Math.round(srcW * srcScale));
     const workH = Math.max(1, Math.round(srcH * srcScale));
 
@@ -333,7 +333,7 @@ export async function warpAndEnhanceDocument(
     let dstW = Math.max(240, Math.round(Math.max(widthTop, widthBottom)));
     let dstH = Math.max(240, Math.round(Math.max(heightLeft, heightRight)));
 
-    const maxOut = 1650;
+    const maxOut = 2000;
     if (Math.max(dstW, dstH) > maxOut) {
         const s = maxOut / Math.max(dstW, dstH);
         dstW = Math.round(dstW * s);
@@ -1208,54 +1208,118 @@ function gaussianElimination(A: number[][], b: number[]): number[] {
 
 function applyDocumentEnhancement(pixels: Uint8ClampedArray, w: number, h: number, mode: 'enhance' | 'bw'): void {
     const total = w * h;
-    const lumHist = new Uint32Array(256);
+
+    // 1. Build per-channel integral images for O(1) local illumination estimation
+    //    This removes uneven phone/hand shadows and warm indoor lighting casts.
+    const rPlane = new Uint8Array(total);
+    const gPlane = new Uint8Array(total);
+    const bPlane = new Uint8Array(total);
+    const lumPlane = new Uint8Array(total);
 
     for (let i = 0; i < total; i++) {
-        const idx = i * 4;
-        const lum = Math.round(0.299 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.114 * pixels[idx + 2]);
-        lumHist[lum]++;
+        const p = i * 4;
+        const r = pixels[p];
+        const g = pixels[p + 1];
+        const b = pixels[p + 2];
+        rPlane[i] = r;
+        gPlane[i] = g;
+        bPlane[i] = b;
+        lumPlane[i] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
     }
 
-    let lowCut = 0;
-    let highCut = 255;
-    let acc = 0;
-    for (let i = 0; i < 256; i++) {
-        acc += lumHist[i];
-        if (acc >= total * 0.02) {
-            lowCut = i;
-            break;
-        }
-    }
-    acc = 0;
-    for (let i = 255; i >= 0; i--) {
-        acc += lumHist[i];
-        if (acc >= total * 0.08) {
-            highCut = i;
-            break;
-        }
-    }
-    const span = Math.max(30, highCut - lowCut);
+    const radius = Math.min(84, Math.max(24, Math.round(Math.min(w, h) * 0.065)));
 
-    if (mode === 'enhance') {
-        for (let i = 0; i < total; i++) {
-            const idx = i * 4;
-            for (let c = 0; c < 3; c++) {
-                const stretched = ((pixels[idx + c] - lowCut) / span) * 255;
-                const clamped = Math.min(255, Math.max(0, stretched));
-                pixels[idx + c] = clamped > 228 ? 255 : Math.round(clamped);
+    if (mode === 'bw') {
+        const lumIntegral = buildIntegralImage(lumPlane, w, h);
+        for (let y = 0; y < h; y++) {
+            const y1 = Math.max(0, y - radius);
+            const y2 = Math.min(h - 1, y + radius);
+            const row = y * w;
+            for (let x = 0; x < w; x++) {
+                const x1 = Math.max(0, x - radius);
+                const x2 = Math.min(w - 1, x + radius);
+                const localMean = queryIntegralMean(lumIntegral, w, x1, y1, x2, y2);
+                const i = row + x;
+                const lum = lumPlane[i];
+                // Soft anti-aliased adaptive threshold preserves fine Khmer coeng/vowel strokes
+                const threshold = localMean - 14;
+                const v =
+                    lum < threshold - 12
+                        ? 0
+                        : lum > threshold + 10
+                          ? 255
+                          : Math.round(((lum - (threshold - 12)) / 22) * 255);
+                const p = i * 4;
+                pixels[p] = v;
+                pixels[p + 1] = v;
+                pixels[p + 2] = v;
             }
         }
         return;
     }
 
-    const otsu = computeOtsuThreshold(lumHist, total);
-    const thresh = Math.max(lowCut + 15, Math.min(highCut - 15, otsu));
-    for (let i = 0; i < total; i++) {
-        const idx = i * 4;
-        const lum = 0.299 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.114 * pixels[idx + 2];
-        const v = lum < thresh - 18 ? 0 : lum > thresh + 14 ? 255 : Math.round(((lum - (thresh - 18)) / 32) * 255);
-        pixels[idx] = v;
-        pixels[idx + 1] = v;
-        pixels[idx + 2] = v;
+    // 'enhance' mode: white-balance + shadow removal + gentle contrast + unsharp sharpening
+    const rInt = buildIntegralImage(rPlane, w, h);
+    const gInt = buildIntegralImage(gPlane, w, h);
+    const bInt = buildIntegralImage(bPlane, w, h);
+
+    const normR = new Uint8Array(total);
+    const normG = new Uint8Array(total);
+    const normB = new Uint8Array(total);
+
+    for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - radius);
+        const y2 = Math.min(h - 1, y + radius);
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+            const x1 = Math.max(0, x - radius);
+            const x2 = Math.min(w - 1, x + radius);
+            const bgR = Math.max(48, queryIntegralMean(rInt, w, x1, y1, x2, y2));
+            const bgG = Math.max(48, queryIntegralMean(gInt, w, x1, y1, x2, y2));
+            const bgB = Math.max(48, queryIntegralMean(bInt, w, x1, y1, x2, y2));
+            const i = row + x;
+
+            // Normalize local paper background toward crisp white (~252) while deepening dark ink
+            normR[i] = normalizeDocumentChannel(rPlane[i], bgR);
+            normG[i] = normalizeDocumentChannel(gPlane[i], bgG);
+            normB[i] = normalizeDocumentChannel(bPlane[i], bgB);
+        }
     }
+
+    // Mild 3x3 unsharp mask to sharpen letter edges (greatly helps Khmer & small print OCR)
+    const blurR = boxBlur3x3(normR, w, h);
+    const blurG = boxBlur3x3(normG, w, h);
+    const blurB = boxBlur3x3(normB, w, h);
+    const sharpenAmount = 0.45;
+
+    for (let y = 0; y < h; y++) {
+        const row = y * w;
+        const isEdge = y === 0 || y === h - 1;
+        for (let x = 0; x < w; x++) {
+            const i = row + x;
+            const p = i * 4;
+            if (isEdge || x === 0 || x === w - 1) {
+                pixels[p] = normR[i];
+                pixels[p + 1] = normG[i];
+                pixels[p + 2] = normB[i];
+                continue;
+            }
+            pixels[p] = clampByte(normR[i] + (normR[i] - blurR[i]) * sharpenAmount);
+            pixels[p + 1] = clampByte(normG[i] + (normG[i] - blurG[i]) * sharpenAmount);
+            pixels[p + 2] = clampByte(normB[i] + (normB[i] - blurB[i]) * sharpenAmount);
+        }
+    }
+}
+
+function normalizeDocumentChannel(val: number, localBg: number): number {
+    // Ratio to local paper illumination; 1.0 = paper background, < 0.7 = ink
+    const ratio = val / localBg;
+    // Gently push near-paper values (> 0.93) to clean white and deepen ink (< 0.8) without clipping strokes
+    if (ratio >= 0.94) return 255;
+    const stretched = ((ratio - 0.12) / (0.94 - 0.12)) * 255;
+    return clampByte(stretched);
+}
+
+function clampByte(v: number): number {
+    return v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v);
 }
