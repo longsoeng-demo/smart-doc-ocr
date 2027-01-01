@@ -6,6 +6,7 @@ interface SmartCropOverlayProps {
     alt: string;
     corners: QuadCorners;
     editable?: boolean;
+    imageClassName?: string;
     onChange?: (corners: QuadCorners) => void;
     onCommit?: (corners: QuadCorners) => void;
 }
@@ -17,6 +18,7 @@ export function SmartCropOverlay({
     alt,
     corners,
     editable = false,
+    imageClassName = 'max-h-[420px]',
     onChange,
     onCommit,
 }: SmartCropOverlayProps) {
@@ -94,7 +96,7 @@ export function SmartCropOverlay({
     return (
         <div className="flex w-full items-center justify-center overflow-hidden rounded-lg bg-neutral-950/90 p-2 select-none">
             <div ref={frameRef} className="relative inline-block max-w-full">
-                <img src={imageUrl} alt={alt} className="block h-auto max-h-[420px] w-auto max-w-full rounded" draggable={false} />
+                <img src={imageUrl} alt={alt} className={`block h-auto w-auto max-w-full rounded ${imageClassName}`} draggable={false} />
 
                 <svg
                     viewBox="0 0 100 100"

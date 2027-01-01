@@ -13,6 +13,8 @@ import {
 import {
     Camera,
     Check,
+    Crop,
+    Eye,
     Flashlight,
     FlashlightOff,
     Loader2,
@@ -50,6 +52,8 @@ interface ReviewState {
     croppedBlob: Blob;
     detected: boolean;
 }
+
+type ReviewTab = 'crop' | 'preview';
 
 const FULL_FRAME_CORNERS: QuadCorners = [
     { x: 0.01, y: 0.01 },
@@ -97,9 +101,9 @@ export function LiveCameraScanner({
 
     // Post-capture review state
     const [review, setReview] = useState<ReviewState | null>(null);
+    const [reviewTab, setReviewTab] = useState<ReviewTab>('crop');
     const [updatingPreview, setUpdatingPreview] = useState<boolean>(false);
 
-    // Keep camera filter synced when opening from dashboard
     useEffect(() => {
         if (open) {
             setActiveFilter(enhancement);
@@ -167,7 +171,6 @@ export function LiveCameraScanner({
             });
             const originalFile = new File([originalBlob], `camera-scan-${Date.now()}.jpg`, { type: 'image/jpeg' });
 
-            // Pause live camera while reviewing
             stopStream();
 
             const img = await loadImageElement(originalDataUrl);
@@ -178,6 +181,7 @@ export function LiveCameraScanner({
 
             const warped = await warpAndEnhanceDocument(img, chosenCorners, activeFilter);
 
+            setReviewTab('crop');
             setReview({
                 originalFile,
                 originalDataUrl,
@@ -402,11 +406,11 @@ export function LiveCameraScanner({
         >
             <div className="flex h-full flex-col">
                 {/* Top Header */}
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-4 py-3">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-4 py-2.5">
                     <div className="flex items-center gap-2">
                         <Camera className="size-4 text-emerald-400" aria-hidden="true" />
                         <h1 id={titleId} className="text-sm font-semibold tracking-tight">
-                            {review ? 'Fine-Tune Crop & Filter' : 'Live Document Scanner'}
+                            {review ? 'Review Scan' : 'Live Document Scanner'}
                         </h1>
                     </div>
 
@@ -451,23 +455,75 @@ export function LiveCameraScanner({
                     </div>
                 </div>
 
-                {/* Main Body: Post-Capture Fine-Tune Crop (Top) OR Live Viewfinder */}
+                {/* Main Body: One-Screen Post-Capture Review OR Live Viewfinder */}
                 {review ? (
                     <>
-                        <div className="flex-1 overflow-y-auto bg-neutral-950 p-4">
-                            <div className="mx-auto grid w-full max-w-4xl items-start gap-5 md:grid-cols-2">
-                                {/* TOP / FIRST: Fine-Tune Crop Controls & Draggable Corners */}
-                                <div className="space-y-3">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <p className="text-xs font-medium text-emerald-300">
-                                            Fine-Tune Crop — drag any green corner
-                                        </p>
+                        {/* Mobile Segmented Switcher (Adjust Crop <-> Preview Result with live thumbnail!) */}
+                        <div className="shrink-0 border-b border-white/10 bg-neutral-950 px-3 py-2 md:hidden">
+                            <div
+                                role="tablist"
+                                aria-label="Review view mode"
+                                className="grid grid-cols-2 gap-1.5 rounded-xl bg-white/5 p-1"
+                            >
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={reviewTab === 'crop'}
+                                    onClick={() => setReviewTab('crop')}
+                                    className={`flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium transition-colors ${
+                                        reviewTab === 'crop'
+                                            ? 'bg-emerald-600 text-white shadow-xs'
+                                            : 'text-white/75 hover:text-white'
+                                    }`}
+                                >
+                                    <Crop className="size-3.5" aria-hidden="true" />
+                                    Adjust Crop
+                                </button>
+
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={reviewTab === 'preview'}
+                                    onClick={() => setReviewTab('preview')}
+                                    className={`flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium transition-colors ${
+                                        reviewTab === 'preview'
+                                            ? 'bg-emerald-600 text-white shadow-xs'
+                                            : 'text-white/75 hover:text-white'
+                                    }`}
+                                >
+                                    <img
+                                        src={review.croppedDataUrl}
+                                        alt=""
+                                        className="h-6 w-5 rounded-[3px] border border-white/40 bg-white object-cover"
+                                    />
+                                    <Eye className="size-3.5" aria-hidden="true" />
+                                    <span>Preview</span>
+                                    {updatingPreview && (
+                                        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Center Stage: Single-Screen on Mobile (Tabs), Side-by-Side on Desktop */}
+                        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-black px-3 py-3 md:px-6 md:py-4">
+                            <div className="mx-auto grid w-full max-w-5xl flex-1 items-center gap-4 md:grid-cols-2">
+                                {/* Panel 1: Fine-Tune Crop */}
+                                <div
+                                    className={`flex flex-col gap-2 ${
+                                        reviewTab === 'crop' ? 'flex' : 'hidden md:flex'
+                                    }`}
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-medium text-emerald-300">
+                                            Drag corners to fine-tune
+                                        </span>
                                         <div className="flex items-center gap-1.5">
                                             <button
                                                 type="button"
                                                 onClick={handleResetAutoCorners}
                                                 disabled={updatingPreview}
-                                                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/20 bg-white/5 px-2.5 text-xs text-white/90 hover:bg-white/15"
+                                                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20"
                                             >
                                                 <Sparkles className="size-3 text-emerald-400" aria-hidden="true" />
                                                 Auto
@@ -476,7 +532,7 @@ export function LiveCameraScanner({
                                                 type="button"
                                                 onClick={handleFullFrameCorners}
                                                 disabled={updatingPreview}
-                                                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/20 bg-white/5 px-2.5 text-xs text-white/90 hover:bg-white/15"
+                                                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20"
                                             >
                                                 <Maximize2 className="size-3" aria-hidden="true" />
                                                 Full
@@ -489,39 +545,22 @@ export function LiveCameraScanner({
                                         alt="Captured photo with adjustable crop corners"
                                         corners={review.corners}
                                         editable
+                                        imageClassName="max-h-[calc(100dvh-295px)] md:max-h-[calc(100dvh-245px)]"
                                         onChange={handleAdjustCorners}
                                         onCommit={handleCommitCorners}
                                     />
-
-                                    {/* Filter Switcher directly in Review */}
-                                    <div role="radiogroup" aria-label="Document filter" className="flex items-center gap-1.5">
-                                        {CAMERA_FILTERS.map((f) => {
-                                            const selected = activeFilter === f.value;
-                                            return (
-                                                <button
-                                                    key={f.value}
-                                                    type="button"
-                                                    role="radio"
-                                                    aria-checked={selected}
-                                                    disabled={updatingPreview}
-                                                    onClick={() => handleFilterChange(f.value)}
-                                                    className={`flex-1 min-h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                                                        selected
-                                                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                                                            : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/10'
-                                                    }`}
-                                                >
-                                                    {f.label}
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
                                 </div>
 
-                                {/* Live Auto-Updating Cropped Result */}
-                                <div className="space-y-2">
+                                {/* Panel 2: Cropped Result Preview */}
+                                <div
+                                    className={`flex flex-col gap-2 ${
+                                        reviewTab === 'preview' ? 'flex' : 'hidden md:flex'
+                                    }`}
+                                >
                                     <div className="flex items-center justify-between">
-                                        <p className="text-xs font-medium text-white/80">Cropped Preview</p>
+                                        <span className="text-xs font-medium text-white/85">
+                                            Cropped Result ({activeFilterConfig.label})
+                                        </span>
                                         {updatingPreview && (
                                             <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300">
                                                 <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -529,19 +568,47 @@ export function LiveCameraScanner({
                                             </span>
                                         )}
                                     </div>
-                                    <div className="flex min-h-[240px] items-center justify-center rounded-lg border border-white/15 bg-neutral-900 p-3">
+
+                                    <div className="flex items-center justify-center rounded-lg border border-white/15 bg-neutral-900/90 p-2.5">
                                         <img
                                             src={review.croppedDataUrl}
                                             alt="Straightened document preview"
-                                            className="max-h-[420px] w-auto rounded bg-white object-contain shadow-lg"
+                                            className="max-h-[calc(100dvh-295px)] w-auto rounded bg-white object-contain shadow-lg md:max-h-[calc(100dvh-245px)]"
                                         />
                                     </div>
                                 </div>
                             </div>
                         </div>
 
-                        {/* Sticky Bottom Decision Bar: Retake vs Use & Run OCR */}
-                        <div className="shrink-0 border-t border-white/10 bg-neutral-950/95 px-4 py-3.5">
+                        {/* Sticky Bottom Controls: Always-Visible Filter Pills + Retake / Confirm */}
+                        <div className="shrink-0 space-y-2.5 border-t border-white/10 bg-neutral-950/95 px-4 py-3">
+                            <div
+                                role="radiogroup"
+                                aria-label="Document filter"
+                                className="mx-auto flex w-full max-w-md items-center gap-1.5"
+                            >
+                                {CAMERA_FILTERS.map((f) => {
+                                    const selected = activeFilter === f.value;
+                                    return (
+                                        <button
+                                            key={f.value}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={selected}
+                                            disabled={updatingPreview}
+                                            onClick={() => handleFilterChange(f.value)}
+                                            className={`min-h-8 flex-1 rounded-full border px-2.5 text-xs font-medium transition-colors ${
+                                                selected
+                                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                                    : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/10'
+                                            }`}
+                                        >
+                                            {f.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
                             <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3">
                                 <Button
                                     type="button"
@@ -551,7 +618,7 @@ export function LiveCameraScanner({
                                     className="min-h-11 gap-2 border-white/25 bg-transparent px-4 text-white hover:bg-white/10 hover:text-white"
                                 >
                                     <RotateCcw className="size-4" aria-hidden="true" />
-                                    Retake Photo
+                                    Retake
                                 </Button>
 
                                 <Button
