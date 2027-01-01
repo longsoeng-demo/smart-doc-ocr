@@ -410,7 +410,7 @@ export function DocumentScanner({ languages, ocrAvailable, onScanComplete }: Doc
                                 Scan live with real-time edge detection, or drop a document photo here
                             </p>
                             <p className="text-muted-foreground mt-1 text-xs">
-                                Live camera highlights document edges in real time and auto-captures when steady
+                                Live camera highlights document edges in real time — tap Capture whenever you&apos;re ready
                             </p>
 
                             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">

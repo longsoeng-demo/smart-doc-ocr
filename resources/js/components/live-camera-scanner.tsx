@@ -5,23 +5,12 @@ import {
     detectDocumentCorners,
     detectDocumentCornersFromVideo,
     loadImageElement,
-    maxCornerDrift,
     smoothQuadCorners,
     type EnhancementMode,
     type QuadCorners,
     warpAndEnhanceDocument,
 } from '@/lib/smart-crop';
-import {
-    Camera,
-    Check,
-    Flashlight,
-    FlashlightOff,
-    Loader2,
-    RefreshCw,
-    RotateCcw,
-    Sparkles,
-    X,
-} from 'lucide-react';
+import { Camera, Check, Flashlight, FlashlightOff, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 export interface CapturedDocumentPayload {
@@ -49,8 +38,6 @@ interface ReviewState {
     detected: boolean;
 }
 
-const AUTO_CAPTURE_TARGET_FRAMES = 11; // ~1.1s at 10 FPS
-
 export function LiveCameraScanner({
     open,
     enhancement,
@@ -65,14 +52,13 @@ export function LiveCameraScanner({
     const rafRef = useRef<number | null>(null);
     const lastDetectRef = useRef<number>(0);
     const smoothedCornersRef = useRef<QuadCorners | null>(null);
-    const stableFramesRef = useRef<number>(0);
+    const missFramesRef = useRef<number>(0);
     const captureLockRef = useRef<boolean>(false);
 
     const titleId = useId();
     const maskId = useId();
 
     const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-    const [autoCapture, setAutoCapture] = useState<boolean>(true);
     const [cameraError, setCameraError] = useState<string | null>(null);
     const [startingCamera, setStartingCamera] = useState<boolean>(false);
     const [torchSupported, setTorchSupported] = useState<boolean>(false);
@@ -81,7 +67,6 @@ export function LiveCameraScanner({
     // Real-time detection HUD state
     const [liveCorners, setLiveCorners] = useState<QuadCorners | null>(null);
     const [isDetected, setIsDetected] = useState<boolean>(false);
-    const [stabilityProgress, setStabilityProgress] = useState<number>(0);
 
     // Post-capture review state
     const [review, setReview] = useState<ReviewState | null>(null);
@@ -131,9 +116,8 @@ export function LiveCameraScanner({
             const img = await loadImageElement(originalDataUrl);
             const highResDetection = detectDocumentCorners(img, 420);
             const chosenCorners =
-                highResDetection.detected && highResDetection.score >= 0.35
-                    ? highResDetection.corners
-                    : (smoothedCornersRef.current ?? highResDetection.corners ?? DEFAULT_INSET_CORNERS);
+                smoothedCornersRef.current ??
+                (highResDetection.detected ? highResDetection.corners : DEFAULT_INSET_CORNERS);
 
             const warped = await warpAndEnhanceDocument(img, chosenCorners, enhancement);
 
@@ -158,9 +142,8 @@ export function LiveCameraScanner({
             setCameraError(null);
             setLiveCorners(null);
             setIsDetected(false);
-            setStabilityProgress(0);
             smoothedCornersRef.current = null;
-            stableFramesRef.current = 0;
+            missFramesRef.current = 0;
 
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
                 const isInsecure = typeof window !== 'undefined' && !window.isSecureContext;
@@ -185,7 +168,6 @@ export function LiveCameraScanner({
 
                 streamRef.current = stream;
 
-                // Check torch capability where supported (Android Chrome, etc.)
                 const videoTrack = stream.getVideoTracks()[0];
                 if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
                     const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
@@ -212,33 +194,14 @@ export function LiveCameraScanner({
                         const det = detectDocumentCornersFromVideo(vid, workCanvasRef.current!, 260);
 
                         if (det.detected) {
-                            const prev = smoothedCornersRef.current;
-                            const smoothed = smoothQuadCorners(prev, det.corners, 0.38);
-                            const drift = prev ? maxCornerDrift(prev, smoothed) : 1;
+                            missFramesRef.current = 0;
+                            const smoothed = smoothQuadCorners(smoothedCornersRef.current, det.corners, 0.38);
                             smoothedCornersRef.current = smoothed;
                             setLiveCorners(smoothed);
                             setIsDetected(true);
-
-                            if (drift < 0.028) {
-                                stableFramesRef.current = Math.min(
-                                    AUTO_CAPTURE_TARGET_FRAMES,
-                                    stableFramesRef.current + 1,
-                                );
-                            } else {
-                                stableFramesRef.current = Math.max(0, stableFramesRef.current - 2);
-                            }
-
-                            const progress = stableFramesRef.current / AUTO_CAPTURE_TARGET_FRAMES;
-                            setStabilityProgress(progress);
-
-                            if (autoCapture && stableFramesRef.current >= AUTO_CAPTURE_TARGET_FRAMES) {
-                                void captureCurrentFrame();
-                                return;
-                            }
                         } else {
-                            stableFramesRef.current = Math.max(0, stableFramesRef.current - 2);
-                            setStabilityProgress(stableFramesRef.current / AUTO_CAPTURE_TARGET_FRAMES);
-                            if (stableFramesRef.current === 0) {
+                            missFramesRef.current += 1;
+                            if (missFramesRef.current >= 4) {
                                 smoothedCornersRef.current = null;
                                 setLiveCorners(null);
                                 setIsDetected(false);
@@ -259,10 +222,9 @@ export function LiveCameraScanner({
                 setCameraError(message);
             }
         },
-        [autoCapture, captureCurrentFrame, stopStream],
+        [stopStream],
     );
 
-    // Sync dialog open/close + start/stop camera lifecycle
     useEffect(() => {
         const dialog = dialogRef.current;
         if (!dialog) return;
@@ -317,7 +279,6 @@ export function LiveCameraScanner({
         void startCamera(facingMode);
     };
 
-    // Debounced preview update when user adjusts corners during review
     const handleAdjustCorners = (nextCorners: QuadCorners) => {
         if (!review) return;
         setReview((prev) => (prev ? { ...prev, corners: nextCorners } : null));
@@ -367,11 +328,7 @@ export function LiveCameraScanner({
         : '';
 
     const statusLabel = isDetected
-        ? stabilityProgress >= 0.55
-            ? autoCapture
-                ? 'Hold steady — auto-capturing…'
-                : 'Document locked — tap Capture'
-            : 'Document detected — hold steady'
+        ? 'Document detected — tap Capture when ready'
         : 'Align document inside the camera view';
 
     return (
@@ -393,20 +350,6 @@ export function LiveCameraScanner({
                     <div className="flex items-center gap-2">
                         {!review && !cameraError && (
                             <>
-                                <button
-                                    type="button"
-                                    onClick={() => setAutoCapture((v) => !v)}
-                                    aria-pressed={autoCapture}
-                                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors ${
-                                        autoCapture
-                                            ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                                            : 'border-white/20 bg-white/5 text-white/75'
-                                    }`}
-                                >
-                                    <Sparkles className="size-3.5" aria-hidden="true" />
-                                    Auto: {autoCapture ? 'On' : 'Off'}
-                                </button>
-
                                 {torchSupported && (
                                     <button
                                         type="button"
@@ -545,7 +488,6 @@ export function LiveCameraScanner({
                     <>
                         {/* Live Video + Real-Time Green Document Quadrilateral */}
                         <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black p-2">
-                            {/* Floating Live Status Pill */}
                             <div
                                 aria-live="polite"
                                 className={`pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap backdrop-blur-md transition-colors ${
@@ -563,7 +505,6 @@ export function LiveCameraScanner({
                                 </div>
                             )}
 
-                            {/* Tight wrapper matching exact rendered video frame for 1:1 SVG alignment */}
                             <div className="relative inline-flex max-h-full max-w-full items-center justify-center">
                                 <video
                                     ref={videoRef}
@@ -573,7 +514,6 @@ export function LiveCameraScanner({
                                     className="block max-h-[calc(100dvh-168px)] max-w-full h-auto w-auto rounded-lg"
                                 />
 
-                                {/* Real-time Auto-Crop Polygon Overlay */}
                                 <svg
                                     viewBox="0 0 100 100"
                                     preserveAspectRatio="none"
@@ -617,51 +557,21 @@ export function LiveCameraScanner({
                             </div>
                         </div>
 
-                        {/* Bottom Shutter Bar */}
-                        <div className="flex items-center justify-center gap-6 border-t border-white/10 bg-neutral-950 px-4 py-4">
-                            <div className="relative flex items-center justify-center">
-                                {/* Auto-capture circular progress ring */}
-                                {autoCapture && isDetected && (
-                                    <svg
-                                        className="pointer-events-none absolute size-[76px] -rotate-90"
-                                        viewBox="0 0 76 76"
-                                        aria-hidden="true"
-                                    >
-                                        <circle
-                                            cx="38"
-                                            cy="38"
-                                            r="34"
-                                            fill="none"
-                                            stroke="rgba(255,255,255,0.18)"
-                                            strokeWidth="3.5"
-                                        />
-                                        <circle
-                                            cx="38"
-                                            cy="38"
-                                            r="34"
-                                            fill="none"
-                                            stroke="#34d399"
-                                            strokeWidth="3.5"
-                                            strokeLinecap="round"
-                                            strokeDasharray={2 * Math.PI * 34}
-                                            strokeDashoffset={2 * Math.PI * 34 * (1 - stabilityProgress)}
-                                        />
-                                    </svg>
-                                )}
-                                <button
-                                    type="button"
-                                    onClick={() => void captureCurrentFrame()}
-                                    disabled={startingCamera}
-                                    aria-label="Capture document photo"
-                                    className="flex size-16 items-center justify-center rounded-full border-4 border-white bg-white/15 transition-transform active:scale-95 disabled:opacity-50"
-                                >
-                                    <span
-                                        className={`size-12 rounded-full transition-colors ${
-                                            isDetected ? 'bg-emerald-400' : 'bg-white'
-                                        }`}
-                                    />
-                                </button>
-                            </div>
+                        {/* Bottom Manual Shutter Bar */}
+                        <div className="flex items-center justify-center border-t border-white/10 bg-neutral-950 px-4 py-4">
+                            <button
+                                type="button"
+                                onClick={() => void captureCurrentFrame()}
+                                disabled={startingCamera}
+                                aria-label="Capture document photo"
+                                className="flex size-16 items-center justify-center rounded-full border-4 border-white bg-white/15 transition-transform active:scale-95 disabled:opacity-50"
+                            >
+                                <span
+                                    className={`size-12 rounded-full transition-colors ${
+                                        isDetected ? 'bg-emerald-400' : 'bg-white'
+                                    }`}
+                                />
+                            </button>
                         </div>
                     </>
                 )}
