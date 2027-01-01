@@ -202,7 +202,19 @@ class OcrService
 
     private function binary(): string
     {
-        return (string) config('services.tesseract.binary', env('TESSERACT_BINARY', 'tesseract'));
+        $configured = trim((string) config('services.tesseract.binary', 'tesseract'));
+
+        if ($configured !== '' && $configured !== 'tesseract') {
+            return $configured;
+        }
+
+        foreach (['/usr/bin/tesseract', '/usr/local/bin/tesseract', '/opt/homebrew/bin/tesseract'] as $candidate) {
+            if (@is_executable($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return 'tesseract';
     }
 
     /**
