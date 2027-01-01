@@ -92,8 +92,9 @@ export function LiveCameraScanner({
     const [activeFilter, setActiveFilter] = useState<EnhancementMode>(enhancement);
     const [cameraError, setCameraError] = useState<string | null>(null);
     const [startingCamera, setStartingCamera] = useState<boolean>(false);
-    const [torchSupported, setTorchSupported] = useState<boolean>(false);
     const [torchOn, setTorchOn] = useState<boolean>(false);
+    const [torchNotice, setTorchNotice] = useState<string | null>(null);
+    const torchNoticeTimerRef = useRef<number | null>(null);
 
     // Real-time detection HUD state
     const [liveCorners, setLiveCorners] = useState<QuadCorners | null>(null);
@@ -110,20 +111,42 @@ export function LiveCameraScanner({
         }
     }, [open, enhancement]);
 
+    const showTorchNotice = useCallback((message: string) => {
+        setTorchNotice(message);
+        if (torchNoticeTimerRef.current !== null) {
+            window.clearTimeout(torchNoticeTimerRef.current);
+        }
+        torchNoticeTimerRef.current = window.setTimeout(() => {
+            setTorchNotice(null);
+            torchNoticeTimerRef.current = null;
+        }, 3800);
+    }, []);
+
     const stopStream = useCallback(() => {
         if (rafRef.current !== null) {
             cancelAnimationFrame(rafRef.current);
             rafRef.current = null;
         }
+        if (torchNoticeTimerRef.current !== null) {
+            window.clearTimeout(torchNoticeTimerRef.current);
+            torchNoticeTimerRef.current = null;
+        }
         if (streamRef.current) {
-            streamRef.current.getTracks().forEach((track) => track.stop());
+            streamRef.current.getTracks().forEach((track) => {
+                if (track.kind === 'video') {
+                    void track
+                        .applyConstraints({ advanced: [{ torch: false } as MediaTrackConstraintSet] })
+                        .catch(() => {});
+                }
+                track.stop();
+            });
             streamRef.current = null;
         }
         if (videoRef.current) {
             videoRef.current.srcObject = null;
         }
         setTorchOn(false);
-        setTorchSupported(false);
+        setTorchNotice(null);
     }, []);
 
     const rebuildReviewPreview = useCallback(
@@ -230,12 +253,6 @@ export function LiveCameraScanner({
 
                 streamRef.current = stream;
 
-                const videoTrack = stream.getVideoTracks()[0];
-                if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
-                    const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
-                    setTorchSupported(Boolean(caps.torch));
-                }
-
                 if (videoRef.current) {
                     videoRef.current.srcObject = stream;
                     await videoRef.current.play();
@@ -325,14 +342,53 @@ export function LiveCameraScanner({
     const handleToggleTorch = async () => {
         const track = streamRef.current?.getVideoTracks()[0];
         if (!track) return;
+
+        if (facingMode === 'user') {
+            showTorchNotice('Switch to the rear camera to use the flashlight.');
+            return;
+        }
+
+        const next = !torchOn;
+        const caps =
+            typeof track.getCapabilities === 'function'
+                ? (track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean })
+                : undefined;
+
         try {
-            const next = !torchOn;
             await track.applyConstraints({
                 advanced: [{ torch: next } as MediaTrackConstraintSet],
             });
+
+            const settings =
+                typeof track.getSettings === 'function'
+                    ? (track.getSettings() as MediaTrackSettings & { torch?: boolean })
+                    : undefined;
+
+            if (next && caps && 'torch' in caps && !caps.torch && !settings?.torch) {
+                showTorchNotice('Hardware flashlight is not supported on this camera or browser.');
+                setTorchOn(false);
+                return;
+            }
+
+            if (next && !caps?.torch && settings?.torch === false) {
+                showTorchNotice('Hardware flashlight is not exposed by this browser.');
+                setTorchOn(false);
+                return;
+            }
+
             setTorchOn(next);
+            setTorchNotice(null);
         } catch {
-            // Torch toggle unsupported on this device
+            try {
+                await track.applyConstraints({ torch: next } as MediaTrackConstraints);
+                setTorchOn(next);
+                setTorchNotice(null);
+            } catch {
+                setTorchOn(false);
+                showTorchNotice(
+                    'Flashlight is not available in this browser (supported on Android Chrome over HTTPS).',
+                );
+            }
         }
     };
 
@@ -417,21 +473,25 @@ export function LiveCameraScanner({
                     <div className="flex items-center gap-2">
                         {!review && !cameraError && (
                             <>
-                                {torchSupported && (
-                                    <button
-                                        type="button"
-                                        onClick={() => void handleToggleTorch()}
-                                        aria-label={torchOn ? 'Turn off flashlight' : 'Turn on flashlight'}
-                                        aria-pressed={torchOn}
-                                        className="flex size-9 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white hover:bg-white/20"
-                                    >
-                                        {torchOn ? (
-                                            <Flashlight className="size-4 text-amber-300" aria-hidden="true" />
-                                        ) : (
-                                            <FlashlightOff className="size-4" aria-hidden="true" />
-                                        )}
-                                    </button>
-                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => void handleToggleTorch()}
+                                    disabled={startingCamera}
+                                    aria-label={torchOn ? 'Turn off flashlight' : 'Turn on flashlight'}
+                                    aria-pressed={torchOn}
+                                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
+                                        torchOn
+                                            ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                                            : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                                    }`}
+                                >
+                                    {torchOn ? (
+                                        <Flashlight className="size-3.5 text-amber-300" aria-hidden="true" />
+                                    ) : (
+                                        <FlashlightOff className="size-3.5" aria-hidden="true" />
+                                    )}
+                                    <span>{torchOn ? 'Flash On' : 'Flash'}</span>
+                                </button>
 
                                 <button
                                     type="button"
@@ -678,6 +738,15 @@ export function LiveCameraScanner({
                             >
                                 {startingCamera ? 'Starting camera…' : statusLabel}
                             </div>
+
+                            {torchNotice && (
+                                <div
+                                    role="status"
+                                    className="pointer-events-none absolute bottom-3 left-1/2 z-20 w-[min(92vw,24rem)] -translate-x-1/2 rounded-lg border border-amber-400/50 bg-amber-950/90 px-3 py-2 text-center text-xs text-amber-100 shadow-lg backdrop-blur-md"
+                                >
+                                    {torchNotice}
+                                </div>
+                            )}
 
                             {startingCamera && (
                                 <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60">
