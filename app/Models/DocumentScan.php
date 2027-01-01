@@ -57,12 +57,19 @@ class DocumentScan extends Model
      */
     public function toFrontendArray(): array
     {
+        $originalSize = $this->fileSize($this->original_image_path);
+        $croppedSize = $this->fileSize($this->cropped_image_path);
+
         return [
             'id' => $this->id,
             'title' => $this->title,
             'original_filename' => $this->original_filename,
             'original_image_url' => $this->publicAssetUrl($this->original_image_path),
             'cropped_image_url' => $this->publicAssetUrl($this->cropped_image_path),
+            'original_file_size' => $originalSize,
+            'cropped_file_size' => $croppedSize,
+            'original_file_size_human' => $this->formatFileSize($originalSize),
+            'cropped_file_size_human' => $this->formatFileSize($croppedSize),
             'crop_corners' => $this->crop_corners,
             'enhancement_mode' => $this->enhancement_mode,
             'extracted_text' => $this->extracted_text ?? '',
@@ -84,5 +91,42 @@ class DocumentScan extends Model
         }
 
         return Storage::disk('public')->url($path);
+    }
+
+    private function fileSize(?string $path): ?int
+    {
+        if (! $path) {
+            return null;
+        }
+
+        try {
+            $disk = Storage::disk('public');
+            if (! $disk->exists($path)) {
+                return null;
+            }
+
+            return $disk->size($path);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function formatFileSize(?int $bytes): ?string
+    {
+        if ($bytes === null || $bytes < 0) {
+            return null;
+        }
+
+        if ($bytes < 1024) {
+            return $bytes.' B';
+        }
+
+        if ($bytes < 1024 * 1024) {
+            $kb = $bytes / 1024;
+
+            return ($kb >= 100 ? (string) round($kb) : (string) round($kb, 1)).' KB';
+        }
+
+        return round($bytes / (1024 * 1024), 2).' MB';
     }
 }

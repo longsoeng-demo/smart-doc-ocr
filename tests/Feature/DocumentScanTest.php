@@ -79,6 +79,14 @@ class DocumentScanTest extends TestCase
         $this->assertGreaterThan(0, $scan->word_count);
         Storage::disk('public')->assertExists($scan->original_image_path);
         Storage::disk('public')->assertExists($scan->cropped_image_path);
+
+        $frontend = $scan->toFrontendArray();
+        $this->assertSame(Storage::disk('public')->size($scan->original_image_path), $frontend['original_file_size']);
+        $this->assertSame(Storage::disk('public')->size($scan->cropped_image_path), $frontend['cropped_file_size']);
+        $this->assertGreaterThan(0, $frontend['original_file_size']);
+        $this->assertGreaterThan(0, $frontend['cropped_file_size']);
+        $this->assertMatchesRegularExpression('/^\d+(\.\d+)?\s(B|KB|MB)$/', (string) $frontend['original_file_size_human']);
+        $this->assertMatchesRegularExpression('/^\d+(\.\d+)?\s(B|KB|MB)$/', (string) $frontend['cropped_file_size_human']);
     }
 
     public function test_user_can_update_download_recrop_and_delete_their_document_scan(): void

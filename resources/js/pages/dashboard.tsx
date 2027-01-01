@@ -391,6 +391,9 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                                     </p>
                                                     <div className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                                                         <span>{formatOcrLanguage(scan.ocr_language)}</span>
+                                                        {scan.cropped_file_size_human && (
+                                                            <span>· {scan.cropped_file_size_human}</span>
+                                                        )}
                                                         <span>· {scan.word_count} words</span>
                                                         {scan.ocr_confidence !== null && (
                                                             <span>· {scan.ocr_confidence}%</span>
@@ -430,6 +433,9 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                         </h2>
                                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                                             <Badge variant="outline">{formatOcrLanguage(activeScan.ocr_language)}</Badge>
+                                            {activeScan.cropped_file_size_human && (
+                                                <Badge variant="secondary">{activeScan.cropped_file_size_human}</Badge>
+                                            )}
                                             <Badge variant="secondary">{activeScan.word_count} words</Badge>
                                             <Badge variant="secondary">{activeScan.char_count} chars</Badge>
                                             {activeScan.ocr_confidence !== null && (
@@ -548,6 +554,9 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                             />
                                             <figcaption className="text-muted-foreground mt-2 text-center text-xs">
                                                 Automatically perspective-cropped &amp; enhanced ({activeScan.enhancement_mode})
+                                                {activeScan.cropped_file_size_human
+                                                    ? ` · ${activeScan.cropped_file_size_human}`
+                                                    : ''}
                                             </figcaption>
                                         </figure>
                                     )}
@@ -561,6 +570,9 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                             />
                                             <figcaption className="text-muted-foreground mt-2 text-center text-xs">
                                                 Auto-detected 4-point document corners on the original photo
+                                                {activeScan.original_file_size_human
+                                                    ? ` · ${activeScan.original_file_size_human}`
+                                                    : ''}
                                             </figcaption>
                                         </figure>
                                     )}
@@ -575,6 +587,9 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                                 />
                                                 <figcaption className="text-muted-foreground mt-2 text-xs font-medium">
                                                     Original Capture
+                                                    {activeScan.original_file_size_human
+                                                        ? ` (${activeScan.original_file_size_human})`
+                                                        : ''}
                                                 </figcaption>
                                             </figure>
                                             <figure className="bg-muted/40 border-border flex min-w-0 flex-col items-center overflow-hidden rounded-lg border p-3">
@@ -585,6 +600,9 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                                 />
                                                 <figcaption className="text-primary mt-2 text-xs font-medium">
                                                     Auto Smart Crop
+                                                    {activeScan.cropped_file_size_human
+                                                        ? ` (${activeScan.cropped_file_size_human})`
+                                                        : ''}
                                                 </figcaption>
                                             </figure>
                                         </div>

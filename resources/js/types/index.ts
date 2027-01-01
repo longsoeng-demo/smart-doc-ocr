@@ -46,6 +46,10 @@ export interface DocumentScanItem {
     original_filename: string | null;
     original_image_url: string;
     cropped_image_url: string;
+    original_file_size: number | null;
+    cropped_file_size: number | null;
+    original_file_size_human: string | null;
+    cropped_file_size_human: string | null;
     crop_corners: QuadCorners | null;
     enhancement_mode: 'original' | 'enhance' | 'bw';
     extracted_text: string;
