@@ -12,6 +12,7 @@ interface SmartCropOverlayProps {
 }
 
 const CORNER_LABELS = ['Top-left corner', 'Top-right corner', 'Bottom-right corner', 'Bottom-left corner'] as const;
+const CORNER_SHORT = ['TL', 'TR', 'BR', 'BL'] as const;
 
 export function SmartCropOverlay({
     imageUrl,
@@ -93,10 +94,22 @@ export function SmartCropOverlay({
 
     const polygonPoints = corners.map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`).join(' ');
 
+    // Subtle 2x2 alignment guides inside the quad while dragging a corner
+    const lerp = (a: NormalizedPoint, b: NormalizedPoint, t: number) => ({
+        x: (a.x + (b.x - a.x) * t) * 100,
+        y: (a.y + (b.y - a.y) * t) * 100,
+    });
+    const [tl, tr, br, bl] = corners;
+
     return (
-        <div className="flex w-full items-center justify-center overflow-hidden rounded-lg bg-neutral-950/90 p-2 select-none">
+        <div className="flex w-full max-w-full items-center justify-center overflow-hidden rounded-lg bg-neutral-950/90 p-5 select-none">
             <div ref={frameRef} className="relative inline-block max-w-full">
-                <img src={imageUrl} alt={alt} className={`block h-auto w-auto max-w-full rounded ${imageClassName}`} draggable={false} />
+                <img
+                    src={imageUrl}
+                    alt={alt}
+                    className={`block h-auto w-auto max-w-full rounded ${imageClassName}`}
+                    draggable={false}
+                />
 
                 <svg
                     viewBox="0 0 100 100"
@@ -110,7 +123,7 @@ export function SmartCropOverlay({
                             <polygon points={polygonPoints} fill="black" />
                         </mask>
                     </defs>
-                    <rect width="100" height="100" fill="rgba(10, 18, 22, 0.52)" mask={`url(#${maskId})`} />
+                    <rect width="100" height="100" fill="rgba(10, 18, 22, 0.54)" mask={`url(#${maskId})`} />
                     <polygon
                         points={polygonPoints}
                         fill="rgba(16, 185, 129, 0.08)"
@@ -118,6 +131,24 @@ export function SmartCropOverlay({
                         strokeWidth="2"
                         vectorEffect="non-scaling-stroke"
                     />
+
+                    {/* Precision perspective grid lines appear while dragging a corner */}
+                    {draggingIndex !== null && (
+                        <g stroke="rgba(52, 211, 153, 0.45)" strokeWidth="1" vectorEffect="non-scaling-stroke">
+                            {[0.333, 0.666].map((t) => {
+                                const top = lerp(tl, tr, t);
+                                const bot = lerp(bl, br, t);
+                                const left = lerp(tl, bl, t);
+                                const right = lerp(tr, br, t);
+                                return (
+                                    <g key={t}>
+                                        <line x1={top.x} y1={top.y} x2={bot.x} y2={bot.y} />
+                                        <line x1={left.x} y1={left.y} x2={right.x} y2={right.y} />
+                                    </g>
+                                );
+                            })}
+                        </g>
+                    )}
                 </svg>
 
                 {corners.map((corner, index) =>
@@ -138,10 +169,18 @@ export function SmartCropOverlay({
                             }}
                             className="absolute z-10 flex size-11 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-emerald-400 active:cursor-grabbing"
                         >
+                            {draggingIndex === index && (
+                                <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute -top-7 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow"
+                                >
+                                    {CORNER_SHORT[index]}
+                                </span>
+                            )}
                             <span
                                 className={`flex items-center justify-center rounded-full border-2 border-white transition-transform ${
                                     draggingIndex === index
-                                        ? 'size-7 scale-110 bg-emerald-500/40 ring-2 ring-emerald-300'
+                                        ? 'size-7 scale-110 bg-emerald-500/35 ring-2 ring-emerald-300'
                                         : 'size-5 bg-emerald-500 shadow-md hover:scale-125'
                                 }`}
                             >

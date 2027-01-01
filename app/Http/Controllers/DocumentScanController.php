@@ -104,7 +104,7 @@ class DocumentScanController extends Controller
             'original_image_path' => $originalPath,
             'cropped_image_path' => $croppedPath,
             'crop_corners' => $corners,
-            'enhancement_mode' => $validated['enhancement_mode'] ?? 'enhance',
+            'enhancement_mode' => $validated['enhancement_mode'] ?? 'original',
             'extracted_text' => $ocr['text'],
             'ocr_confidence' => $ocr['confidence'],
             'word_count' => $ocr['word_count'],

@@ -2,7 +2,7 @@
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
     <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
         <meta name="color-scheme" content="light dark">
         <meta name="description" content="SmartDoc OCR — Automatic document smart crop with perspective straightening and Tesseract OCR text extraction built with Laravel, Inertia, and React.">
 

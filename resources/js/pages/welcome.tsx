@@ -11,7 +11,7 @@ export default function Welcome() {
         <>
             <Head title="Automatic Document Crop & Text Extraction" />
 
-            <div className="bg-background text-foreground flex min-h-screen flex-col">
+            <div className="bg-background text-foreground flex min-h-screen flex-col overflow-x-clip">
                 <header className="border-border/80 border-b">
                     <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
                         <Link href={route('home')} className="flex items-center gap-2.5 font-semibold tracking-tight">

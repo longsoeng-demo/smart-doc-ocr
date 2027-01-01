@@ -297,6 +297,7 @@ export async function warpAndEnhanceDocument(
     img: HTMLImageElement,
     corners: QuadCorners,
     mode: EnhancementMode = 'enhance',
+    rotationDegrees: 0 | 90 | 180 | 270 = 0,
 ): Promise<SmartCropResult> {
     const srcW = img.naturalWidth;
     const srcH = img.naturalHeight;
@@ -424,8 +425,28 @@ export async function warpAndEnhanceDocument(
 
     dstCtx.putImageData(dstImageData, 0, 0);
 
+    let outCanvas = dstCanvas;
+    let outW = dstW;
+    let outH = dstH;
+
+    if (rotationDegrees !== 0) {
+        const swap = rotationDegrees === 90 || rotationDegrees === 270;
+        outW = swap ? dstH : dstW;
+        outH = swap ? dstW : dstH;
+        const rotCanvas = document.createElement('canvas');
+        rotCanvas.width = outW;
+        rotCanvas.height = outH;
+        const rctx = rotCanvas.getContext('2d');
+        if (rctx) {
+            rctx.translate(outW / 2, outH / 2);
+            rctx.rotate((rotationDegrees * Math.PI) / 180);
+            rctx.drawImage(dstCanvas, -dstW / 2, -dstH / 2);
+            outCanvas = rotCanvas;
+        }
+    }
+
     const blob = await new Promise<Blob>((resolve, reject) => {
-        dstCanvas.toBlob(
+        outCanvas.toBlob(
             (b) => {
                 if (b) {
                     resolve(b);
@@ -438,13 +459,13 @@ export async function warpAndEnhanceDocument(
         );
     });
 
-    const dataUrl = dstCanvas.toDataURL('image/png');
+    const dataUrl = outCanvas.toDataURL('image/png');
 
     return {
         blob,
         dataUrl,
-        width: dstW,
-        height: dstH,
+        width: outW,
+        height: outH,
         corners,
         detected: true,
         coverageRatio: computeNormalizedQuadArea(corners),

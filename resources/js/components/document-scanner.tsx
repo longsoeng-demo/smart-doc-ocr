@@ -32,9 +32,9 @@ interface PendingUploadReview {
 }
 
 const ENHANCEMENT_OPTIONS: Array<{ value: EnhancementMode; label: string; hint: string }> = [
-    { value: 'enhance', label: 'Smart Enhance', hint: 'Clean paper + crisp ink' },
-    { value: 'original', label: 'Original Color', hint: 'Natural perspective crop' },
-    { value: 'bw', label: 'High-Contrast B&W', hint: 'Best for faded receipts' },
+    { value: 'original', label: 'Original', hint: 'Natural perspective crop' },
+    { value: 'enhance', label: 'Enhance', hint: 'Clean paper + crisp ink' },
+    { value: 'bw', label: 'B&W', hint: 'Best for faded receipts' },
 ];
 
 export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerProps) {
@@ -44,7 +44,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
     const cameraInputId = useId();
     const reviewToggleId = useId();
 
-    const [enhancement, setEnhancement] = useState<EnhancementMode>('enhance');
+    const [enhancement, setEnhancement] = useState<EnhancementMode>('original');
     const [language, setLanguage] = useState<string>(ocrStatus.defaultLanguage || 'eng');
     const [reviewUploads, setReviewUploads] = useState<boolean>(false);
     const [liveCameraOpen, setLiveCameraOpen] = useState<boolean>(false);
@@ -233,9 +233,12 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
     const busy = stage === 'cropping' || stage === 'uploading';
 
     return (
-        <section aria-labelledby="scanner-heading" className="bg-card border-border rounded-xl border p-5 shadow-xs sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
+        <section
+            aria-labelledby="scanner-heading"
+            className="bg-card border-border min-w-0 overflow-hidden rounded-xl border p-4 shadow-xs sm:p-6"
+        >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
                     <h2 id="scanner-heading" className="text-base font-semibold tracking-tight">
                         Live Smart Crop &amp; OCR
                     </h2>
@@ -248,27 +251,27 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
             {!ocrStatus.available && (
                 <div
                     role="alert"
-                    className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-300"
+                    className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-sm break-words text-amber-800 dark:text-amber-300"
                 >
                     Tesseract OCR binary was not detected on this host. Smart auto-crop still runs, and you can install{' '}
-                    <code className="font-mono text-xs">tesseract-ocr</code> for server-side text extraction.
+                    <code className="font-mono text-xs break-all">tesseract-ocr</code> for server-side text extraction.
                 </div>
             )}
 
             {/* OCR Language Selector (Khmer + English, Khmer, English) */}
-            <fieldset className="mt-4">
+            <fieldset className="mt-4 min-w-0">
                 <legend className="text-muted-foreground mb-2 inline-flex items-center gap-1.5 text-xs font-medium tracking-wide uppercase">
                     <Languages className="size-3.5" aria-hidden="true" />
                     OCR Language
                 </legend>
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {ocrStatus.languageOptions.map((opt) => {
                         const checked = language === opt.code;
                         const disabled = busy || !opt.available;
                         return (
                             <label
                                 key={opt.code}
-                                className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                                className={`flex min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
                                     disabled
                                         ? 'border-border bg-muted/40 text-muted-foreground cursor-not-allowed opacity-60'
                                         : checked
@@ -283,11 +286,11 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                     checked={checked}
                                     onChange={() => setLanguage(opt.code)}
                                     disabled={disabled}
-                                    className="size-4"
+                                    className="size-4 shrink-0"
                                 />
-                                <span className="min-w-0">
-                                    <span className="block text-sm font-medium leading-tight">{opt.label}</span>
-                                    <span className="text-muted-foreground block text-xs">
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-sm font-medium leading-tight">{opt.label}</span>
+                                    <span className="text-muted-foreground block truncate text-xs">
                                         {opt.available ? opt.native : 'Install tesseract-ocr-khm'}
                                     </span>
                                 </span>
@@ -296,9 +299,9 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                     })}
                 </div>
                 {ocrStatus.available && !ocrStatus.khmerInstalled && (
-                    <p className="text-muted-foreground mt-1.5 text-xs">
+                    <p className="text-muted-foreground mt-1.5 text-xs break-words">
                         Khmer pack not installed on this server yet — run{' '}
-                        <code className="bg-muted rounded px-1 py-0.5 font-mono text-[11px]">
+                        <code className="bg-muted rounded px-1 py-0.5 font-mono text-[11px] break-all">
                             sudo apt-get install -y tesseract-ocr-khm
                         </code>{' '}
                         to enable Khmer &amp; Khmer+English OCR.
@@ -329,9 +332,9 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
 
             {/* Pre-OCR Interactive Review State */}
             {stage === 'reviewing' && pendingReview ? (
-                <div className="bg-muted/30 border-border mt-4 space-y-4 rounded-xl border p-4">
+                <div className="bg-muted/30 border-border mt-4 min-w-0 space-y-4 rounded-xl border p-3.5 sm:p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                             <h3 className="text-sm font-semibold">Fine-Tune Crop &amp; Preview</h3>
                             <p className="text-muted-foreground text-xs">
                                 Drag any green corner to adjust — the cropped preview updates automatically.
@@ -351,8 +354,8 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                         </Button>
                     </div>
 
-                    <div className="grid gap-4 md:grid-cols-2">
-                        <div className="space-y-2">
+                    <div className="grid min-w-0 gap-4 md:grid-cols-2">
+                        <div className="min-w-0 space-y-2">
                             <SmartCropOverlay
                                 imageUrl={pendingReview.originalDataUrl}
                                 alt="Adjust crop corners before OCR"
@@ -365,7 +368,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                             />
                         </div>
 
-                        <div className="bg-background border-border relative flex flex-col items-center justify-center rounded-lg border p-3">
+                        <div className="bg-background border-border relative flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg border p-3">
                             {refreshingReview && (
                                 <span className="bg-background/90 text-primary absolute top-2 right-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
                                     <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -375,12 +378,12 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                             <img
                                 src={pendingReview.croppedDataUrl}
                                 alt="Preview of straightened document"
-                                className="max-h-[380px] w-auto rounded bg-white object-contain shadow-xs"
+                                className="max-h-[380px] max-w-full w-auto rounded bg-white object-contain shadow-xs"
                             />
                         </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <Button
                             type="button"
                             variant="outline"
@@ -390,7 +393,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                 setLiveCameraOpen(true);
                             }}
                             disabled={refreshingReview}
-                            className="min-h-11 gap-2"
+                            className="min-h-11 w-full gap-2 sm:w-auto"
                         >
                             <Camera className="size-4" aria-hidden="true" />
                             Take Another Photo
@@ -400,7 +403,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                             type="button"
                             onClick={() => void handleConfirmPendingReview()}
                             disabled={refreshingReview}
-                            className="min-h-11 gap-2 px-5"
+                            className="min-h-11 w-full gap-2 px-5 sm:w-auto"
                         >
                             {refreshingReview ? (
                                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -419,34 +422,37 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                     }}
                     onDragLeave={() => setIsDragging(false)}
                     onDrop={handleDrop}
-                    className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-7 text-center transition-colors ${
+                    className={`mt-4 flex min-w-0 flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors sm:px-5 sm:py-7 ${
                         isDragging
                             ? 'border-primary bg-accent/60'
                             : 'border-border bg-muted/40 hover:border-primary/50 hover:bg-muted/60'
                     }`}
                 >
                     {busy ? (
-                        <div className="flex flex-col items-center gap-3 py-2" aria-live="polite">
+                        <div className="flex w-full max-w-sm flex-col items-center gap-3 py-2" aria-live="polite">
                             {previewCroppedUrl ? (
                                 <img
                                     src={previewCroppedUrl}
                                     alt="Auto-cropped document preview"
-                                    className="border-border h-28 w-auto rounded-md border object-contain shadow-sm"
+                                    className="border-border h-28 max-w-full w-auto rounded-md border object-contain shadow-sm"
                                 />
                             ) : (
                                 <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-full">
                                     <Loader2 className="size-6 animate-spin" aria-hidden="true" />
                                 </div>
                             )}
-                            <div className="flex items-center gap-2 text-sm font-medium">
-                                <Loader2 className="text-primary size-4 animate-spin" aria-hidden="true" />
+                            <div className="flex items-center justify-center gap-2 text-sm font-medium">
+                                <Loader2 className="text-primary size-4 shrink-0 animate-spin" aria-hidden="true" />
                                 <span>
                                     {stage === 'cropping'
                                         ? 'Detecting document corners & straightening perspective…'
                                         : (detectedNotice ?? 'Extracting text with Tesseract OCR…')}
                                 </span>
                             </div>
-                            <progress className="h-1.5 w-52 overflow-hidden rounded-full" aria-label="Scanning progress" />
+                            <progress
+                                className="h-1.5 w-full max-w-52 overflow-hidden rounded-full"
+                                aria-label="Scanning progress"
+                            />
                         </div>
                     ) : (
                         <>
@@ -460,14 +466,14 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                 Live camera highlights document edges in real time — tap Capture whenever you&apos;re ready
                             </p>
 
-                            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                            <div className="mt-5 flex w-full flex-col items-stretch justify-center gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
                                 <Button
                                     type="button"
                                     size="default"
                                     className="min-h-11 gap-2 px-4"
                                     onClick={() => setLiveCameraOpen(true)}
                                 >
-                                    <Camera className="size-4" aria-hidden="true" />
+                                    <Camera className="size-4 shrink-0" aria-hidden="true" />
                                     Live Camera Scan
                                 </Button>
                                 <Button
@@ -477,7 +483,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                     className="min-h-11 gap-2 px-4"
                                     onClick={() => fileInputRef.current?.click()}
                                 >
-                                    <Upload className="size-4" aria-hidden="true" />
+                                    <Upload className="size-4 shrink-0" aria-hidden="true" />
                                     Upload Image
                                 </Button>
                                 <Button
@@ -487,7 +493,7 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
                                     className="min-h-11 gap-2 px-4"
                                     onClick={() => void handleRunSample()}
                                 >
-                                    <Sparkles className="size-4" aria-hidden="true" />
+                                    <Sparkles className="size-4 shrink-0" aria-hidden="true" />
                                     Try Sample Invoice
                                 </Button>
                             </div>
