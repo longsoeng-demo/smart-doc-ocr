@@ -65,7 +65,17 @@ export interface DashboardStats {
     avgConfidence: number | null;
 }
 
+export interface OcrLanguageOption {
+    code: string;
+    label: string;
+    native: string;
+    available: boolean;
+}
+
 export interface OcrStatus {
     available: boolean;
     languages: string[];
+    languageOptions: OcrLanguageOption[];
+    defaultLanguage: string;
+    khmerInstalled: boolean;
 }

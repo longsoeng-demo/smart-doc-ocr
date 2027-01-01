@@ -53,6 +53,9 @@ class DocumentScanController extends Controller
             'ocrStatus' => [
                 'available' => $this->ocrService->isAvailable(),
                 'languages' => $this->ocrService->availableLanguages(),
+                'languageOptions' => $this->ocrService->languageOptions(),
+                'defaultLanguage' => $this->ocrService->defaultLanguage(),
+                'khmerInstalled' => $this->ocrService->hasKhmer(),
             ],
             'activeScanId' => $request->session()->get('activeScanId'),
         ]);
@@ -66,7 +69,7 @@ class DocumentScanController extends Controller
             'title' => ['nullable', 'string', 'max:120'],
             'crop_corners' => ['nullable', 'string', 'max:2048'],
             'enhancement_mode' => ['nullable', 'in:original,enhance,bw'],
-            'ocr_language' => ['nullable', 'string', 'max:16'],
+            'ocr_language' => ['nullable', 'string', 'max:32'],
         ]);
 
         $user = $request->user();
@@ -86,7 +89,7 @@ class DocumentScanController extends Controller
             }
         }
 
-        $language = $validated['ocr_language'] ?? 'eng';
+        $language = $validated['ocr_language'] ?? $this->ocrService->defaultLanguage();
         $croppedAbsolutePath = Storage::disk('public')->path($croppedPath);
         $ocr = $this->ocrService->extractText($croppedAbsolutePath, $language);
 
@@ -106,7 +109,7 @@ class DocumentScanController extends Controller
             'ocr_confidence' => $ocr['confidence'],
             'word_count' => $ocr['word_count'],
             'char_count' => $ocr['char_count'],
-            'ocr_language' => $language,
+            'ocr_language' => $ocr['language'],
             'processing_ms' => $ocr['processing_ms'],
             'status' => $ocr['status'],
         ]);
@@ -148,7 +151,7 @@ class DocumentScanController extends Controller
             'cropped_image' => ['required', 'image', 'max:15360'],
             'crop_corners' => ['nullable', 'string', 'max:2048'],
             'enhancement_mode' => ['nullable', 'in:original,enhance,bw'],
-            'ocr_language' => ['nullable', 'string', 'max:16'],
+            'ocr_language' => ['nullable', 'string', 'max:32'],
         ]);
 
         $user = $request->user();
@@ -164,7 +167,7 @@ class DocumentScanController extends Controller
             }
         }
 
-        $language = $validated['ocr_language'] ?? $documentScan->ocr_language ?? 'eng';
+        $language = $validated['ocr_language'] ?? $documentScan->ocr_language ?? $this->ocrService->defaultLanguage();
         $croppedAbsolutePath = Storage::disk('public')->path($newCroppedPath);
         $ocr = $this->ocrService->extractText($croppedAbsolutePath, $language);
 
@@ -176,7 +179,7 @@ class DocumentScanController extends Controller
             'ocr_confidence' => $ocr['confidence'],
             'word_count' => $ocr['word_count'],
             'char_count' => $ocr['char_count'],
-            'ocr_language' => $language,
+            'ocr_language' => $ocr['language'],
             'processing_ms' => $ocr['processing_ms'],
             'status' => $ocr['status'],
         ]);
@@ -184,6 +187,32 @@ class DocumentScanController extends Controller
         if ($oldCroppedPath && $oldCroppedPath !== $newCroppedPath) {
             Storage::disk('public')->delete($oldCroppedPath);
         }
+
+        return redirect()
+            ->route('dashboard')
+            ->with('activeScanId', $documentScan->id);
+    }
+
+    public function reOcr(Request $request, DocumentScan $documentScan): RedirectResponse
+    {
+        Gate::authorize('update', $documentScan);
+
+        $validated = $request->validate([
+            'ocr_language' => ['required', 'string', 'max:32'],
+        ]);
+
+        $croppedAbsolutePath = Storage::disk('public')->path($documentScan->cropped_image_path);
+        $ocr = $this->ocrService->extractText($croppedAbsolutePath, $validated['ocr_language']);
+
+        $documentScan->update([
+            'extracted_text' => $ocr['text'],
+            'ocr_confidence' => $ocr['confidence'],
+            'word_count' => $ocr['word_count'],
+            'char_count' => $ocr['char_count'],
+            'ocr_language' => $ocr['language'],
+            'processing_ms' => $ocr['processing_ms'],
+            'status' => $ocr['status'],
+        ]);
 
         return redirect()
             ->route('dashboard')

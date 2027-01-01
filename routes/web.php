@@ -13,6 +13,7 @@ Route::middleware(['auth'])->group(function () {
     Route::post('documents', [DocumentScanController::class, 'store'])->name('documents.store');
     Route::patch('documents/{documentScan}', [DocumentScanController::class, 'update'])->name('documents.update');
     Route::post('documents/{documentScan}/recrop', [DocumentScanController::class, 'recrop'])->name('documents.recrop');
+    Route::post('documents/{documentScan}/ocr', [DocumentScanController::class, 'reOcr'])->name('documents.reocr');
     Route::delete('documents/{documentScan}', [DocumentScanController::class, 'destroy'])->name('documents.destroy');
     Route::get('documents/{documentScan}/download', [DocumentScanController::class, 'download'])->name('documents.download');
 });

@@ -26,7 +26,9 @@ import {
     Download,
     FileText,
     Image as ImageIcon,
+    Languages,
     Loader2,
+    RefreshCw,
     Save,
     Search,
     SlidersHorizontal,
@@ -60,10 +62,18 @@ const FALLBACK_CORNERS: QuadCorners = [
     { x: 0.05, y: 0.95 },
 ];
 
+function formatOcrLanguage(code: string): string {
+    if (code === 'khm+eng' || code === 'eng+khm') return 'Khmer + English';
+    if (code === 'khm') return 'Khmer (ខ្មែរ)';
+    if (code === 'eng') return 'English';
+    return code.toUpperCase();
+}
+
 export default function Dashboard({ scans, filters, stats, ocrStatus, activeScanId }: DashboardProps) {
     const searchInputId = useId();
     const titleInputId = useId();
     const textAreaId = useId();
+    const reocrSelectId = useId();
 
     const [selectedId, setSelectedId] = useState<number | null>(() => {
         if (activeScanId && scans.some((s) => s.id === activeScanId)) {
@@ -86,10 +96,14 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
     const [editText, setEditText] = useState(activeScan?.extracted_text ?? '');
     const [savingText, setSavingText] = useState(false);
 
-    // Interactive fine-tune crop state
+    // Interactive fine-tune crop + OCR language re-run state
     const [draftCorners, setDraftCorners] = useState<QuadCorners>(activeScan?.crop_corners ?? FALLBACK_CORNERS);
     const [draftEnhancement, setDraftEnhancement] = useState<EnhancementMode>(activeScan?.enhancement_mode ?? 'enhance');
+    const [draftLanguage, setDraftLanguage] = useState<string>(
+        activeScan?.ocr_language || ocrStatus.defaultLanguage || 'eng',
+    );
     const [recropping, setRecropping] = useState(false);
+    const [rerunningOcr, setRerunningOcr] = useState(false);
 
     // Delete modal state
     const [deleteTarget, setDeleteTarget] = useState<DocumentScanItem | null>(null);
@@ -111,7 +125,8 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
         setEditText(activeScan.extracted_text);
         setDraftCorners(activeScan.crop_corners ?? FALLBACK_CORNERS);
         setDraftEnhancement(activeScan.enhancement_mode ?? 'enhance');
-    }, [activeScan]);
+        setDraftLanguage(activeScan.ocr_language || ocrStatus.defaultLanguage || 'eng');
+    }, [activeScan, ocrStatus.defaultLanguage]);
 
     const handleSearchSubmit = (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
@@ -171,7 +186,7 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
             formData.append('cropped_image', croppedFile);
             formData.append('crop_corners', JSON.stringify(draftCorners));
             formData.append('enhancement_mode', draftEnhancement);
-            formData.append('ocr_language', activeScan.ocr_language || 'eng');
+            formData.append('ocr_language', draftLanguage);
 
             router.post(route('documents.recrop', activeScan.id), formData, {
                 forceFormData: true,
@@ -186,6 +201,22 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
             setRecropping(false);
             setStatusMessage('Could not re-crop this document.');
         }
+    };
+
+    const handleReRunOcr = () => {
+        if (!activeScan) return;
+        setRerunningOcr(true);
+        router.post(
+            route('documents.reocr', activeScan.id),
+            { ocr_language: draftLanguage },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    setStatusMessage(`Re-extracted OCR text using ${formatOcrLanguage(draftLanguage)}.`);
+                },
+                onFinish: () => setRerunningOcr(false),
+            },
+        );
     };
 
     const handleConfirmDelete = () => {
@@ -214,7 +245,7 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                     <div>
                         <h1 className="text-2xl font-semibold tracking-tight">Smart Document Scanner</h1>
                         <p className="text-muted-foreground mt-1 text-sm">
-                            Automatic document cropping, perspective straightening, and Tesseract OCR text extraction.
+                            Automatic document cropping, perspective straightening, and Khmer / English OCR text extraction.
                         </p>
                     </div>
 
@@ -236,17 +267,13 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                     </dl>
                 </div>
 
-                {/* Live status announcer for screen readers & subtle confirmation */}
+                {/* Live status announcer for screen readers */}
                 <div aria-live="polite" className="sr-only">
                     {statusMessage}
                 </div>
 
                 {/* Instant Auto-Crop + OCR Capture Bar */}
-                <DocumentScanner
-                    languages={ocrStatus.languages}
-                    ocrAvailable={ocrStatus.available}
-                    onScanComplete={() => setViewMode('cropped')}
-                />
+                <DocumentScanner ocrStatus={ocrStatus} onScanComplete={() => setViewMode('cropped')} />
 
                 {/* Saved Scans Library + Document Inspector */}
                 <div className="grid gap-6 lg:grid-cols-12">
@@ -297,7 +324,7 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                 <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
                                     {filters.search
                                         ? 'Try a different keyword or clear the search filter.'
-                                        : 'Take a photo, upload an image, or click "Try Sample Invoice" above to see automatic smart cropping and OCR in action.'}
+                                        : 'Use Live Camera Scan, upload a photo, or click "Try Sample Invoice" above to see automatic smart cropping and OCR in action.'}
                                 </p>
                             </div>
                         ) : (
@@ -333,11 +360,11 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                                         {scan.extracted_text || 'No text detected'}
                                                     </p>
                                                     <div className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                                                        <span>{scan.word_count} words</span>
+                                                        <span>{formatOcrLanguage(scan.ocr_language)}</span>
+                                                        <span>· {scan.word_count} words</span>
                                                         {scan.ocr_confidence !== null && (
-                                                            <span>· {scan.ocr_confidence}% OCR</span>
+                                                            <span>· {scan.ocr_confidence}%</span>
                                                         )}
-                                                        {scan.created_at_human && <span>· {scan.created_at_human}</span>}
                                                     </div>
                                                 </div>
                                             </button>
@@ -369,6 +396,7 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                             {activeScan.title}
                                         </h2>
                                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                                            <Badge variant="outline">{formatOcrLanguage(activeScan.ocr_language)}</Badge>
                                             <Badge variant="secondary">{activeScan.word_count} words</Badge>
                                             <Badge variant="secondary">{activeScan.char_count} chars</Badge>
                                             {activeScan.ocr_confidence !== null && (
@@ -563,6 +591,45 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                             </div>
                                         </div>
                                     )}
+                                </div>
+
+                                {/* Quick OCR Language Switcher & Re-run */}
+                                <div className="bg-muted/40 border-border flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <Languages className="text-muted-foreground size-4" aria-hidden="true" />
+                                        <label htmlFor={reocrSelectId} className="text-xs font-medium">
+                                            Re-run OCR Language:
+                                        </label>
+                                        <select
+                                            id={reocrSelectId}
+                                            value={draftLanguage}
+                                            onChange={(e) => setDraftLanguage(e.target.value)}
+                                            disabled={rerunningOcr}
+                                            className="border-input bg-background text-foreground rounded-md border px-2.5 py-1 text-xs"
+                                        >
+                                            {ocrStatus.languageOptions.map((opt) => (
+                                                <option key={opt.code} value={opt.code} disabled={!opt.available}>
+                                                    {opt.label} ({opt.native}){!opt.available ? ' — not installed' : ''}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={handleReRunOcr}
+                                        disabled={rerunningOcr}
+                                        className="min-h-8 gap-1.5 text-xs"
+                                    >
+                                        {rerunningOcr ? (
+                                            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                                        ) : (
+                                            <RefreshCw className="size-3.5" aria-hidden="true" />
+                                        )}
+                                        {rerunningOcr ? 'Extracting…' : 'Re-run OCR'}
+                                    </Button>
                                 </div>
 
                                 {/* Extracted OCR Content Editor */}

@@ -10,13 +10,13 @@ import {
     type QuadCorners,
     warpAndEnhanceDocument,
 } from '@/lib/smart-crop';
+import { type OcrStatus } from '@/types';
 import { router } from '@inertiajs/react';
-import { Camera, Check, FileText, Loader2, ScanLine, Sparkles, Upload, X } from 'lucide-react';
+import { Camera, Check, FileText, Languages, Loader2, ScanLine, Sparkles, Upload, X } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 
 interface DocumentScannerProps {
-    languages: string[];
-    ocrAvailable: boolean;
+    ocrStatus: OcrStatus;
     onScanComplete?: () => void;
 }
 
@@ -37,16 +37,15 @@ const ENHANCEMENT_OPTIONS: Array<{ value: EnhancementMode; label: string; hint: 
     { value: 'bw', label: 'High-Contrast B&W', hint: 'Best for faded receipts' },
 ];
 
-export function DocumentScanner({ languages, ocrAvailable, onScanComplete }: DocumentScannerProps) {
+export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerProps) {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const cameraInputRef = useRef<HTMLInputElement>(null);
     const fileInputId = useId();
     const cameraInputId = useId();
-    const langSelectId = useId();
     const reviewToggleId = useId();
 
     const [enhancement, setEnhancement] = useState<EnhancementMode>('enhance');
-    const [language, setLanguage] = useState<string>(languages[0] ?? 'eng');
+    const [language, setLanguage] = useState<string>(ocrStatus.defaultLanguage || 'eng');
     const [reviewUploads, setReviewUploads] = useState<boolean>(false);
     const [liveCameraOpen, setLiveCameraOpen] = useState<boolean>(false);
     const [stage, setStage] = useState<PipelineStage>('idle');
@@ -234,33 +233,12 @@ export function DocumentScanner({ languages, ocrAvailable, onScanComplete }: Doc
                         Live Smart Crop &amp; OCR
                     </h2>
                     <p className="text-muted-foreground mt-0.5 text-sm">
-                        Open the live camera to see real-time green document edges while capturing, or upload any photo to auto-crop and extract text.
+                        Open the live camera to see real-time green document edges while capturing, or upload any Khmer / English photo.
                     </p>
                 </div>
-
-                {languages.length > 1 && (
-                    <div className="flex items-center gap-2">
-                        <label htmlFor={langSelectId} className="text-muted-foreground text-xs font-medium">
-                            OCR Language
-                        </label>
-                        <select
-                            id={langSelectId}
-                            value={language}
-                            onChange={(e) => setLanguage(e.target.value)}
-                            disabled={busy}
-                            className="border-input bg-background text-foreground rounded-md border px-2.5 py-1.5 text-sm"
-                        >
-                            {languages.map((lang) => (
-                                <option key={lang} value={lang}>
-                                    {lang.toUpperCase()}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                )}
             </div>
 
-            {!ocrAvailable && (
+            {!ocrStatus.available && (
                 <div
                     role="alert"
                     className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-300"
@@ -269,6 +247,57 @@ export function DocumentScanner({ languages, ocrAvailable, onScanComplete }: Doc
                     <code className="font-mono text-xs">tesseract-ocr</code> for server-side text extraction.
                 </div>
             )}
+
+            {/* OCR Language Selector (Khmer + English, Khmer, English) */}
+            <fieldset className="mt-4">
+                <legend className="text-muted-foreground mb-2 inline-flex items-center gap-1.5 text-xs font-medium tracking-wide uppercase">
+                    <Languages className="size-3.5" aria-hidden="true" />
+                    OCR Language
+                </legend>
+                <div className="grid gap-2 sm:grid-cols-3">
+                    {ocrStatus.languageOptions.map((opt) => {
+                        const checked = language === opt.code;
+                        const disabled = busy || !opt.available;
+                        return (
+                            <label
+                                key={opt.code}
+                                className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                                    disabled
+                                        ? 'border-border bg-muted/40 text-muted-foreground cursor-not-allowed opacity-60'
+                                        : checked
+                                          ? 'border-primary bg-accent/60 text-foreground cursor-pointer'
+                                          : 'border-border bg-background hover:bg-muted/50 cursor-pointer'
+                                }`}
+                            >
+                                <input
+                                    type="radio"
+                                    name="ocr_language"
+                                    value={opt.code}
+                                    checked={checked}
+                                    onChange={() => setLanguage(opt.code)}
+                                    disabled={disabled}
+                                    className="size-4"
+                                />
+                                <span className="min-w-0">
+                                    <span className="block text-sm font-medium leading-tight">{opt.label}</span>
+                                    <span className="text-muted-foreground block text-xs">
+                                        {opt.available ? opt.native : 'Install tesseract-ocr-khm'}
+                                    </span>
+                                </span>
+                            </label>
+                        );
+                    })}
+                </div>
+                {ocrStatus.available && !ocrStatus.khmerInstalled && (
+                    <p className="text-muted-foreground mt-1.5 text-xs">
+                        Khmer pack not installed on this server yet — run{' '}
+                        <code className="bg-muted rounded px-1 py-0.5 font-mono text-[11px]">
+                            sudo apt-get install -y tesseract-ocr-khm
+                        </code>{' '}
+                        to enable Khmer &amp; Khmer+English OCR.
+                    </p>
+                )}
+            </fieldset>
 
             {/* Hidden inputs for gallery upload and native camera fallback */}
             <input
@@ -291,7 +320,7 @@ export function DocumentScanner({ languages, ocrAvailable, onScanComplete }: Doc
                 disabled={busy}
             />
 
-            {/* Pre-OCR Interactive Review State (when reviewing upload or native camera photo) */}
+            {/* Pre-OCR Interactive Review State */}
             {stage === 'reviewing' && pendingReview ? (
                 <div className="bg-muted/30 border-border mt-4 space-y-4 rounded-xl border p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">

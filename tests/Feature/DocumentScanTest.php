@@ -171,4 +171,35 @@ class DocumentScanTest extends TestCase
         ])->assertForbidden();
         $this->actingAs($otherUser)->delete(route('documents.destroy', $scan))->assertForbidden();
     }
+
+    public function test_user_can_rerun_ocr_with_khmer_and_english_language(): void
+    {
+        Storage::fake('public');
+        $user = User::factory()->create();
+
+        $original = $this->makeTextDocumentImage('bilingual-orig.png', 'INVOICE 2027', 'PHNOM PENH');
+        $cropped = $this->makeTextDocumentImage('bilingual-crop.png', 'INVOICE 2027', 'PHNOM PENH');
+
+        $this->actingAs($user)
+            ->post(route('documents.store'), [
+                'original_image' => $original,
+                'cropped_image' => $cropped,
+                'ocr_language' => 'eng',
+            ])
+            ->assertRedirect(route('dashboard'));
+
+        $scan = DocumentScan::firstOrFail();
+        $this->assertSame('eng', $scan->ocr_language);
+
+        $this->actingAs($user)
+            ->post(route('documents.reocr', $scan), [
+                'ocr_language' => 'khm+eng',
+            ])
+            ->assertRedirect(route('dashboard'));
+
+        $scan->refresh();
+        $this->assertSame('khm+eng', $scan->ocr_language);
+        $this->assertSame('completed', $scan->status);
+        $this->assertStringContainsStringIgnoringCase('INVOICE', $scan->extracted_text);
+    }
 }
