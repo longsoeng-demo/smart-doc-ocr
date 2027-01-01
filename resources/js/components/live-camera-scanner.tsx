@@ -57,8 +57,8 @@ interface ReviewState {
 type ReviewTab = 'crop' | 'preview';
 
 const CAMERA_FILTERS: Array<{ value: EnhancementMode; label: string; videoFilter: string }> = [
-    { value: 'original', label: 'Original', videoFilter: 'none' },
     { value: 'enhance', label: 'Enhance', videoFilter: 'contrast(1.16) brightness(1.06)' },
+    { value: 'original', label: 'Original', videoFilter: 'none' },
     { value: 'bw', label: 'B&W', videoFilter: 'grayscale(1) contrast(1.45) brightness(1.08)' },
 ];
 
@@ -84,7 +84,7 @@ export function LiveCameraScanner({
     const maskId = useId();
 
     const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-    const [activeFilter, setActiveFilter] = useState<EnhancementMode>(enhancement ?? 'original');
+    const [activeFilter, setActiveFilter] = useState<EnhancementMode>(enhancement ?? 'enhance');
     const [cameraError, setCameraError] = useState<string | null>(null);
     const [startingCamera, setStartingCamera] = useState<boolean>(false);
     const [torchSupported, setTorchSupported] = useState<boolean>(false);
@@ -101,7 +101,7 @@ export function LiveCameraScanner({
 
     useEffect(() => {
         if (open) {
-            setActiveFilter(enhancement ?? 'original');
+            setActiveFilter(enhancement ?? 'enhance');
         }
     }, [open, enhancement]);
 

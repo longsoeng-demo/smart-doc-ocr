@@ -607,8 +607,8 @@ export default function Dashboard({ scans, filters, stats, ocrStatus, activeScan
                                                     </span>
                                                     {(
                                                         [
-                                                            ['original', 'Original'],
                                                             ['enhance', 'Enhance'],
+                                                            ['original', 'Original'],
                                                             ['bw', 'B&W'],
                                                         ] as Array<[EnhancementMode, string]>
                                                     ).map(([mode, label]) => (

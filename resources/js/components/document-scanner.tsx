@@ -32,8 +32,8 @@ interface PendingUploadReview {
 }
 
 const ENHANCEMENT_OPTIONS: Array<{ value: EnhancementMode; label: string; hint: string }> = [
-    { value: 'original', label: 'Original', hint: 'Natural perspective crop' },
     { value: 'enhance', label: 'Enhance', hint: 'Clean paper + crisp ink' },
+    { value: 'original', label: 'Original', hint: 'Natural perspective crop' },
     { value: 'bw', label: 'B&W', hint: 'Best for faded receipts' },
 ];
 
@@ -44,9 +44,9 @@ export function DocumentScanner({ ocrStatus, onScanComplete }: DocumentScannerPr
     const cameraInputId = useId();
     const reviewToggleId = useId();
 
-    const [enhancement, setEnhancement] = useState<EnhancementMode>('original');
+    const [enhancement, setEnhancement] = useState<EnhancementMode>('enhance');
     const [language, setLanguage] = useState<string>(ocrStatus.defaultLanguage || 'eng');
-    const [reviewUploads, setReviewUploads] = useState<boolean>(false);
+    const [reviewUploads, setReviewUploads] = useState<boolean>(true);
     const [liveCameraOpen, setLiveCameraOpen] = useState<boolean>(false);
     const [stage, setStage] = useState<PipelineStage>('idle');
     const [isDragging, setIsDragging] = useState(false);
